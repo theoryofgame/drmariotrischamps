@@ -17,6 +17,7 @@ import {
 	calibrationFromBottleRect,
 	bottleRectFromCalibration,
 } from './calibrationMath.js';
+import { snapAllRegions } from './calibrationSnap.js';
 import RoundTracker from './RoundTracker.js';
 import Connection from '/js/connection.js';
 import {
@@ -202,6 +203,7 @@ const REGION_PREVIEW_SCALE = 3;
 const regionInputs = {};
 const PANEL_FIELD_NAMES = ['top', 'score', 'level', 'virus', 'speed'];
 const regionDebugEls = {};
+const regionHealthEls = {};
 
 // field is the only region with a margin at all (see constants.js's own comment on
 // CALIBRATION_REGIONS -- FIELD_MARGIN exists purely for ScreenOCR.hasBottle()'s wall-check
@@ -233,6 +235,11 @@ Object.entries(CALIBRATION_REGIONS).forEach(([name, { size }]) => {
 
 	const title = document.createElement('h4');
 	title.textContent = name;
+	const healthEl = document.createElement('span');
+	healthEl.className = 'region-health health-unknown';
+	healthEl.textContent = '–';
+	title.appendChild(healthEl);
+	regionHealthEls[name] = healthEl;
 	box.appendChild(title);
 
 	const previewHolder = document.createElement('div');
@@ -483,7 +490,85 @@ previewCanvas.addEventListener('click', event => {
 		screen: screenRect,
 		regions: deriveAllRegionsFromScreen(screenRect),
 	});
+
+	// Single-player: snap every region from that seed straight away, so a normal setup is just
+	// the two clicks -- hand-tuning seven regions is exactly where a real onboarding gave up.
+	if (layoutSelect.value !== LAYOUT.VERSUS) runAutoSnap();
 });
+
+// --- Calibration auto-snap (single-player) -------------------------------------------------
+//
+// See calibrationSnap.js. Searches each region independently around its current value for where
+// it actually reads best, against one full-resolution video frame. The frame comes from its own
+// offscreen canvas, not previewCanvas: loop() draws the green/yellow guide boxes onto the
+// preview, which would otherwise be in the pixels being matched.
+const snapCanvas = document.createElement('canvas');
+const snapCtx = snapCanvas.getContext('2d', { willReadFrequently: true });
+const autoSnapStatusEl = document.getElementById('auto-snap-status');
+
+const SNAP_FAILURE_HINTS = {
+	field: 'bottle not found -- re-seed by clicking the bottle above',
+	next_pill:
+		'next pill unreadable -- it may have been caught blank mid-throw; try again',
+	top: 'TOP unreadable',
+	score: 'SCORE unreadable',
+	level: 'LEVEL unreadable',
+	virus: 'VIRUS unreadable',
+	speed: 'SPEED unreadable',
+};
+
+function grabVideoFrame() {
+	snapCanvas.width = video.videoWidth;
+	snapCanvas.height = video.videoHeight;
+	snapCtx.drawImage(video, 0, 0);
+	const { width, height, data } = snapCtx.getImageData(
+		0,
+		0,
+		snapCanvas.width,
+		snapCanvas.height
+	);
+	return { width, height, data };
+}
+
+function runAutoSnap() {
+	if (!calibration?.regions) {
+		autoSnapStatusEl.textContent =
+			'Click the bottle in the preview above first (step 1).';
+		return;
+	}
+	if (video.readyState < 2) {
+		autoSnapStatusEl.textContent = 'No video yet -- pick a source first.';
+		return;
+	}
+
+	autoSnapStatusEl.textContent = 'Snapping...';
+
+	// Let the status paint before the (sub-second, but synchronous) search blocks the page.
+	setTimeout(() => {
+		const { regions, health } = snapAllRegions(
+			grabVideoFrame(),
+			calibration.regions
+		);
+		applyCalibration({ ...calibration, regions });
+
+		const failed = Object.keys(health).filter(name => !health[name]);
+
+		if (failed.length === Object.keys(health).length) {
+			autoSnapStatusEl.textContent =
+				'Nothing readable -- start a level so gameplay is on screen, then press Auto-snap.';
+		} else if (failed.length) {
+			autoSnapStatusEl.textContent = `Snapped ${
+				Object.keys(health).length - failed.length
+			}/${Object.keys(health).length}. ${failed
+				.map(name => SNAP_FAILURE_HINTS[name])
+				.join('; ')}.`;
+		} else {
+			autoSnapStatusEl.textContent = 'All regions snapped and reading.';
+		}
+	}, 20);
+}
+
+document.getElementById('auto-snap').addEventListener('click', runAutoSnap);
 
 async function populateDevices() {
 	const devices = await getConnectedDevices('videoinput');
@@ -707,6 +792,49 @@ function formatFieldDebug(name, debug) {
 		: debug.map(formatEntry).join('  ');
 }
 
+// Live per-region badge, from what this frame actually read -- the ongoing "is it working"
+// signal after a snap, and the way to tell a calibration problem (one region ✗) from a capture
+// problem (everything ✗ with gameplay clearly on screen). Next pill and the bottle are '–'
+// rather than ✗ while there's no bottle on screen at all (paused, menus), since nothing there
+// could read anyway; the panels are read regardless (see DrMarioOCR's panel debug).
+function setRegionHealth(name, state) {
+	const el = regionHealthEls[name];
+	const [cls, text] =
+		state === true
+			? ['health-ok', '✓']
+			: state === false
+				? ['health-bad', '✗']
+				: ['health-unknown', '–'];
+	el.className = `region-health ${cls}`;
+	el.textContent = text;
+}
+
+function updateRegionHealth(result) {
+	const panelDebug = ocr.getLastPanelDebug();
+
+	if (!result || !panelDebug) {
+		Object.keys(regionHealthEls).forEach(name => setRegionHealth(name, null));
+		return;
+	}
+
+	PANEL_FIELD_NAMES.forEach(name => {
+		const debug = panelDebug[name];
+		const ok = Array.isArray(debug)
+			? debug.every(digit => digit.value !== null)
+			: debug.value !== null;
+		setRegionHealth(name, ok);
+	});
+
+	setRegionHealth('field', result.hasBottle);
+	setRegionHealth(
+		'next_pill',
+		result.hasBottle
+			? result.nextPill?.left.type === 'pill' &&
+					result.nextPill?.right.type === 'pill'
+			: null
+	);
+}
+
 function updatePanelDebug() {
 	const panelDebug = ocr.getLastPanelDebug();
 
@@ -748,7 +876,10 @@ function loop() {
 	previewCtx.strokeRect(bottleRect.x, bottleRect.y, bottleRect.w, bottleRect.h);
 
 	const result = ocr.processVideoFrame({ video });
-	if (layoutSelect.value !== LAYOUT.VERSUS) updatePanelDebug();
+	if (layoutSelect.value !== LAYOUT.VERSUS) {
+		updatePanelDebug();
+		updateRegionHealth(result);
+	}
 	if (!result) return;
 
 	if (result.layout === LAYOUT.VERSUS) {

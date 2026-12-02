@@ -65,7 +65,9 @@ const WALL_MIN_ROW_CONTRAST = 32;
 // screen comes anywhere close (no matching rows at all on pause/title/menu fixtures).
 const WALL_MIN_MATCHING_ROWS = 10;
 
-function rowMatchesPattern(image, x0, y, pattern) {
+// How strongly one row matches a wall pattern: the dimmest expected-lit pixel's luma minus the
+// brightest expected-dark pixel's. Positive means the pattern is there; the bigger, the cleaner.
+function rowPatternContrast(image, x0, y, pattern) {
 	let minLit = Infinity;
 	let maxDark = -Infinity;
 
@@ -76,7 +78,11 @@ function rowMatchesPattern(image, x0, y, pattern) {
 		else maxDark = Math.max(maxDark, v);
 	}
 
-	return minLit - maxDark >= WALL_MIN_ROW_CONTRAST;
+	return minLit - maxDark;
+}
+
+function rowMatchesPattern(image, x0, y, pattern) {
+	return rowPatternContrast(image, x0, y, pattern) >= WALL_MIN_ROW_CONTRAST;
 }
 
 function wallMatches(image, x0, field, pattern) {
@@ -108,6 +114,100 @@ export function hasBottle(image, field) {
 			LEFT_WALL_PATTERN
 		) && wallMatches(image, field.x + field.w, field, RIGHT_WALL_PATTERN)
 	);
+}
+
+// The full per-row wall profile around the playfield, for wallAlignmentScore(): the body rows
+// (0..field.h-1) use LEFT/RIGHT_WALL_PATTERN above; the bottle's neck (rows -7..-1) and rounded
+// floor (rows field.h..field.h+6) each have their own distinct stripe shape, measured off the
+// fixtures the same way (lit where level00_frameA.png shows wall, don't-care where
+// level05_hi_speed.png shows its grey level background, dark otherwise). Rows are relative to the
+// playfield's top for the neck, and to its bottom (row field.h) for the floor.
+const NECK_PROFILE = {
+	left: [
+		'DDDDDDLL',
+		'DDDDLLDD',
+		'DDDLDDL?',
+		'?DLDLL??',
+		'?DLDL???',
+		'DLD????D',
+		'DLDL??DD',
+	],
+	right: [
+		'LLDDDDDD',
+		'DDLLDDDD',
+		'?LDDLDDD',
+		'??LLDLDD',
+		'???LDLDD',
+		'D????DLD',
+		'DD??LDLD',
+	],
+};
+const FLOOR_PROFILE = {
+	left: [
+		'DLD???DD',
+		'DLDL???D',
+		'DDLD????',
+		'DDLDLL??',
+		'DDDLDDL?',
+		'DDDDLLDD',
+		'DDDDDDLL',
+	],
+	right: [
+		'DD???DLD',
+		'D???LDLD',
+		'????DLD?',
+		'??LLDLD?',
+		'?LDDLD??',
+		'DDLLD???',
+		'LLDD????',
+	],
+};
+
+// How precisely `field` lines up with a bottle in `image` -- higher is better. Unlike hasBottle()
+// (a yes/no with shift slack built in), this is deliberately position-sensitive, for
+// calibrationSnap.js to search over: every row from the neck to the floor is scored against its
+// own expected stripe pattern, on both sides. The body rows pin x and width (each wall's exact
+// column); the neck and floor rows' distinct shapes pin y and height. Mismatches count against
+// the score (contrast goes negative when an expected-dark pixel outshines an expected-lit one),
+// which matters for height: an earlier version that only scored the plain body pattern, plus a
+// penalty for it appearing outside the playfield, was measured landing the bottom edge ~0.8px
+// short under blur -- the blurred neck/floor boundary gave it too little to grip. Contrast is
+// clipped so one unusually clean row can't outweigh many others.
+const WALL_SCORE_CONTRAST_CAP = 96;
+
+function profileRows(field, side) {
+	const body = side === 'left' ? LEFT_WALL_PATTERN : RIGHT_WALL_PATTERN;
+	const rows = [];
+
+	NECK_PROFILE[side].forEach((pattern, i) =>
+		rows.push([i - NECK_PROFILE[side].length, pattern])
+	);
+	for (let r = 0; r < field.h; r++) rows.push([r, body]);
+	FLOOR_PROFILE[side].forEach((pattern, i) =>
+		rows.push([field.h + i, pattern])
+	);
+
+	return rows;
+}
+
+export function wallAlignmentScore(image, field) {
+	const sides = [
+		['left', field.x - WALL_PATTERN_WIDTH],
+		['right', field.x + field.w],
+	];
+	let score = 0;
+
+	for (const [side, x0] of sides) {
+		for (const [r, pattern] of profileRows(field, side)) {
+			const contrast = rowPatternContrast(image, x0, field.y + r, pattern);
+			score += Math.max(
+				-WALL_SCORE_CONTRAST_CAP,
+				Math.min(WALL_SCORE_CONTRAST_CAP, contrast)
+			);
+		}
+	}
+
+	return score;
 }
 
 // --- isTitleScreen -------------------------------------------------------------------------

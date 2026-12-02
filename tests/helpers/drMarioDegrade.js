@@ -25,6 +25,10 @@
 const SRC_SCALE_X = 3.75;
 const SRC_SCALE_Y = 3;
 
+// Video pixels per reference pixel in renderVideo()'s output, per axis -- so a test can work out
+// where a region truly sits in that video (reference rect * scale).
+export const VIDEO_SCALE = { x: SRC_SCALE_X, y: SRC_SCALE_Y };
+
 function mulberry32(seed) {
 	let a = seed >>> 0;
 	return function () {
@@ -119,19 +123,99 @@ const clamp255 = v => (v < 0 ? 0 : v > 255 ? 255 : v);
  * @param {number} options.seed          noise seed (default 1)
  */
 export function degrade(image, options = {}) {
+	const { gain = [1, 1, 1], offsetX = 0, offsetY = 0, scale = 1 } = options;
+	const { W, H, Y, Cb, Cr, colIndex, needsVideoPlanes } = buildPlanes(
+		image,
+		options,
+		false
+	);
+	const finish = makeFinisher(options);
+	const out = new Uint8ClampedArray(image.width * image.height * 4);
+
+	// 2b + 3. Point-sample back to the reference frame, like DrMarioOCR.js's smoothing-disabled
+	// drawImage(): each output pixel takes the one video pixel under its center. Only those
+	// sampled video pixels are ever read, so the per-pixel color work (back to RGB, then
+	// levels/gamma/gain/noise) is done just for them rather than across the whole video plane
+	// -- identical output, a fraction of the work.
+	for (let y = 0; y < image.height; y++) {
+		const vy = Math.min(
+			H - 1,
+			Math.max(
+				0,
+				Math.floor((y + 0.5) * scale * SRC_SCALE_Y + offsetY * SRC_SCALE_Y)
+			)
+		);
+		for (let x = 0; x < image.width; x++) {
+			const vx = Math.min(
+				W - 1,
+				Math.max(
+					0,
+					Math.floor((x + 0.5) * scale * SRC_SCALE_X + offsetX * SRC_SCALE_X)
+				)
+			);
+			const i = needsVideoPlanes
+				? vy * W + vx
+				: Math.min(image.height - 1, Math.floor(vy / SRC_SCALE_Y)) *
+						image.width +
+					colIndex[vx];
+			writeRgb(out, (y * image.width + x) << 2, Y, Cb, Cr, i, finish, gain);
+		}
+	}
+
+	return { width: image.width, height: image.height, data: out };
+}
+
+/**
+ * Like degrade(), but returns the whole simulated video frame (VIDEO_SCALE times the fixture's
+ * size, with every capture artifact applied) instead of sampling it back down -- the input a
+ * real producer page actually has, for testing calibration itself (see calibrationSnap.js).
+ * Calibration-error options (offsetX/offsetY/scale) don't apply: there's no calibration here.
+ */
+export function renderVideo(image, options = {}) {
+	const { gain = [1, 1, 1] } = options;
+	const { W, H, Y, Cb, Cr } = buildPlanes(image, options, true);
+	const finish = makeFinisher(options);
+	const out = new Uint8ClampedArray(W * H * 4);
+
+	for (let i = 0; i < W * H; i++) {
+		writeRgb(out, i << 2, Y, Cb, Cr, i, finish, gain);
+	}
+
+	return { width: W, height: H, data: out };
+}
+
+function writeRgb(out, oi, Y, Cb, Cr, i, finish, gain) {
+	out[oi] = finish(Y[i] + 1.402 * Cr[i], gain[0]);
+	out[oi + 1] = finish(Y[i] - 0.344136 * Cb[i] - 0.714136 * Cr[i], gain[1]);
+	out[oi + 2] = finish(Y[i] + 1.772 * Cb[i], gain[2]);
+	out[oi + 3] = 255;
+}
+
+// Levels, gamma, per-channel gain and noise for one channel value (gain passed per call).
+function makeFinisher(options) {
 	const {
-		blur = 0,
-		chromaBleed = 0,
 		noise = 0,
 		blackLevel = 0,
 		whiteLevel = 255,
 		gamma = 1,
-		gain = [1, 1, 1],
-		offsetX = 0,
-		offsetY = 0,
-		scale = 1,
 		seed = 1,
 	} = options;
+	const gauss = gaussianRng(seed);
+	const levelRange = whiteLevel - blackLevel;
+
+	return (v, channelGain) => {
+		let u = clamp255(v) / 255;
+		if (gamma !== 1) u = Math.pow(u, gamma);
+		u = (blackLevel + u * levelRange) * channelGain;
+		if (noise > 0) u += gauss() * noise;
+		return clamp255(u);
+	};
+}
+
+// Steps 1-2a: the upscaled, blurred YCbCr planes. With forcePlanes false and no blur, returns
+// the source planes themselves (needsVideoPlanes false) -- see degrade()'s fast path.
+function buildPlanes(image, options, forcePlanes) {
+	const { blur = 0, chromaBleed = 0 } = options;
 
 	const W = Math.round(image.width * SRC_SCALE_X);
 	const H = Math.round(image.height * SRC_SCALE_Y);
@@ -162,7 +246,7 @@ export function degrade(image, options = {}) {
 
 	// Without blur, nearest-neighbor upscaling then point-sampling just picks a source pixel, so
 	// the video-size planes are skipped entirely and sampling reads the source planes directly.
-	const needsVideoPlanes = blur > 0 || chromaBleed > 0;
+	const needsVideoPlanes = forcePlanes || blur > 0 || chromaBleed > 0;
 	const Y = needsVideoPlanes ? new Float32Array(n) : srcY;
 	const Cb = needsVideoPlanes ? new Float32Array(n) : srcCb;
 	const Cr = needsVideoPlanes ? new Float32Array(n) : srcCr;
@@ -193,53 +277,7 @@ export function degrade(image, options = {}) {
 		blurPlane(Cr, W, H, cx, 0);
 	}
 
-	// 2b + 3. Point-sample back to the reference frame, like DrMarioOCR.js's smoothing-disabled
-	// drawImage(): each output pixel takes the one video pixel under its center. Only those
-	// sampled video pixels are ever read, so the per-pixel color work (back to RGB, then
-	// levels/gamma/gain/noise) is done just for them rather than across the whole video plane
-	// -- identical output, a fraction of the work.
-	const gauss = gaussianRng(seed);
-	const levelRange = whiteLevel - blackLevel;
-	const out = new Uint8ClampedArray(image.width * image.height * 4);
-
-	const finish = (v, channelGain) => {
-		let u = clamp255(v) / 255;
-		if (gamma !== 1) u = Math.pow(u, gamma);
-		u = (blackLevel + u * levelRange) * channelGain;
-		if (noise > 0) u += gauss() * noise;
-		return clamp255(u);
-	};
-
-	for (let y = 0; y < image.height; y++) {
-		const vy = Math.min(
-			H - 1,
-			Math.max(
-				0,
-				Math.floor((y + 0.5) * scale * SRC_SCALE_Y + offsetY * SRC_SCALE_Y)
-			)
-		);
-		for (let x = 0; x < image.width; x++) {
-			const vx = Math.min(
-				W - 1,
-				Math.max(
-					0,
-					Math.floor((x + 0.5) * scale * SRC_SCALE_X + offsetX * SRC_SCALE_X)
-				)
-			);
-			const i = needsVideoPlanes
-				? vy * W + vx
-				: Math.min(image.height - 1, Math.floor(vy / SRC_SCALE_Y)) *
-						image.width +
-					colIndex[vx];
-			const oi = (y * image.width + x) << 2;
-			out[oi] = finish(Y[i] + 1.402 * Cr[i], gain[0]);
-			out[oi + 1] = finish(Y[i] - 0.344136 * Cb[i] - 0.714136 * Cr[i], gain[1]);
-			out[oi + 2] = finish(Y[i] + 1.772 * Cb[i], gain[2]);
-			out[oi + 3] = 255;
-		}
-	}
-
-	return { width: image.width, height: image.height, data: out };
+	return { W, H, Y, Cb, Cr, colIndex, needsVideoPlanes };
 }
 
 // Each axis on its own, at increasing severity -- index 0 is always "barely there", the last
