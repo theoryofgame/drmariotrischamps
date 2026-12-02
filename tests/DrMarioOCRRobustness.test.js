@@ -14,6 +14,8 @@ import {
 	hasBottle,
 	isTitleScreen,
 } from '../public/producer/drmario/ScreenOCR.js';
+import { readResult } from '../public/producer/drmario/ResultOCR.js';
+import { readCrowns } from '../public/producer/drmario/CrownOCR.js';
 import {
 	readAll,
 	compareReads,
@@ -39,18 +41,10 @@ function loadFixture(filename) {
 
 const ALL_READERS = null;
 
-// The readers hardened against capture degradation so far: bottle cells, the next-pill preview
-// and the score/level/virus/speed panel (per-region adaptive cutoff -- shapeMatch.js's
-// adaptiveLumaThreshold()), plus hasBottle/isTitleScreen (structural checks -- see
-// ScreenOCR.js). These survive conditions the result-box and crown readers don't yet, so they're
-// pinned separately.
-const ROBUST_READERS = [
-	'board',
-	'nextPill',
-	'panel',
-	'hasBottle',
-	'isTitleScreen',
-];
+// The result-box and crown readers (luma correlation -- shapeMatch.js's correlationModel())
+// hold up past where the cell/panel readers stop: they still read every fixture correctly at
+// the harshest level of every axis except calibration scale error, and under every profile.
+const CORRELATION_READERS = ['result', 'crowns'];
 
 const PASSING_CONDITIONS = {
 	'slight blur (0.2 NES px)': [{ blur: 0.2 }, ALL_READERS],
@@ -66,14 +60,14 @@ const PASSING_CONDITIONS = {
 	'0.4px calibration offset': [{ offsetX: 0.4, offsetY: 0.4 }, ALL_READERS],
 	'0.2% calibration scale error': [{ scale: 1.002 }, ALL_READERS],
 
-	'moderate blur (0.35 NES px)': [{ blur: 0.35 }, ROBUST_READERS],
-	'heavy noise (sigma 18)': [{ noise: 18 }, ROBUST_READERS],
+	'moderate blur (0.35 NES px)': [{ blur: 0.35 }, ALL_READERS],
+	'heavy noise (sigma 18)': [{ noise: 18 }, ALL_READERS],
 	'badly lifted blacks (40)': [
 		{ blackLevel: 40, whiteLevel: 205 },
-		ROBUST_READERS,
+		ALL_READERS,
 	],
-	'gamma 0.8': [{ gamma: 0.8 }, ROBUST_READERS],
-	'gamma 2.0': [{ gamma: 2 }, ROBUST_READERS],
+	'gamma 0.8': [{ gamma: 0.8 }, ALL_READERS],
+	'gamma 2.0': [{ gamma: 2 }, ALL_READERS],
 	'composite capture card profile': [
 		{
 			blackLevel: 16,
@@ -83,7 +77,23 @@ const PASSING_CONDITIONS = {
 			noise: 6,
 			gain: [1.05, 1, 0.95],
 		},
-		ROBUST_READERS,
+		ALL_READERS,
+	],
+
+	'heavy blur (1 NES px)': [{ blur: 1 }, CORRELATION_READERS],
+	'extreme noise (sigma 25)': [{ noise: 25 }, CORRELATION_READERS],
+	'half-pixel calibration offset': [
+		{ offsetX: 0.5, offsetY: 0.5 },
+		CORRELATION_READERS,
+	],
+	'1% calibration scale error': [{ scale: 1.01 }, CORRELATION_READERS],
+	'scaler-soft profile': [
+		DEGRADATION_PROFILES['scaler-soft'],
+		CORRELATION_READERS,
+	],
+	'compressed-stream profile': [
+		DEGRADATION_PROFILES['compressed-stream'],
+		CORRELATION_READERS,
 	],
 };
 
@@ -148,6 +158,55 @@ describe('Dr. Mario OCR robustness to capture degradation', () => {
 		}
 
 		expect(fakeResets).toEqual([]);
+	});
+
+	// Same idea for the result and crown readers, whose failures are only safe in one direction:
+	// a missed result box or crown just delays an event, but a gameplay frame reading as STAGE
+	// CLEAR/GAME OVER/TOPOUT ends a live round (RoundTracker), and crowns read off a screen with
+	// no crown grid feed the views' match-over logic.
+	it('never reads a result box or crowns that are not there, at any modeled capture quality', () => {
+		const conditions = [
+			...Object.values(DEGRADATION_AXES).map(levels => levels.at(-1)),
+			...Object.values(DEGRADATION_PROFILES),
+		];
+		const falseReads = [];
+
+		for (const { file, layout, image, clean } of fixtures) {
+			const bottles =
+				layout === 'single_player'
+					? [['', FIELD]]
+					: layout === 'versus'
+						? [
+								['1p.', VERSUS.BOTTLE_1P],
+								['2p.', VERSUS.BOTTLE_2P],
+							]
+						: [];
+
+			for (const options of conditions) {
+				const degraded = degrade(image, options);
+				const label = `${file} ${JSON.stringify(options)}`;
+
+				for (const [prefix, field] of bottles) {
+					const result = readResult(degraded, field);
+					if (result !== 'playing' && result !== clean[`${prefix}result`]) {
+						falseReads.push(`${label} ${prefix}result: ${result}`);
+					}
+				}
+
+				const crowns = readCrowns(degraded);
+				for (const [prefix, player] of [
+					['1p.', 'player1'],
+					['2p.', 'player2'],
+				]) {
+					const expected = Number(clean[`${prefix}crowns`] ?? 0);
+					if (crowns[player].wins > expected) {
+						falseReads.push(`${label} ${prefix}crowns: ${crowns[player].wins}`);
+					}
+				}
+			}
+		}
+
+		expect(falseReads).toEqual([]);
 	});
 
 	it('degrade() is deterministic for a given seed', () => {

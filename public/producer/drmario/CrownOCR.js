@@ -10,13 +10,13 @@ import {
 	matchBestTemplate,
 	getPixel,
 	luma,
+	correlationModel,
+	bestCorrelationNear,
 } from './shapeMatch.js';
 
-// A clean match should score 0 (see crownTemplates.js); this only exists to leave room for
-// capture noise later.
-const DEFAULT_MAX_DISTANCE = 6;
-
-// The crown template's match distance for one cell, or null for an empty cell.
+// The crown template's lit/unlit match distance for one cell, or null for an empty cell. Only
+// calibrationSnap.js's alignment scoring uses this now (see crownCellDistances()); reading
+// crowns is correlation-based (crownCellScores()).
 function crownDistance(image, cellX, cellY) {
 	const { CROWN_GRID } = VERSUS;
 	const grid = sampleRegion(
@@ -34,11 +34,55 @@ function crownDistance(image, cellX, cellY) {
 	return matchBestTemplate(litGrid, [CROWN_TEMPLATE]).distance;
 }
 
-function hasCrown(image, cellX, cellY, options) {
-	const distance = crownDistance(image, cellX, cellY);
-	const maxDistance = options.maxDistance ?? DEFAULT_MAX_DISTANCE;
+// Reading a crown: a normalized cross-correlation of the cell's luma against the crown's shape
+// (shapeMatch.js's correlationModel()), not the lit/unlit cutoff + mismatch count it started
+// with. The crown is a small detailed icon with 1px gaps, and measured with
+// tests/helpers/drMarioDegrade.js the cutoff version lost it at 0.35 NES px of blur, a black
+// level of 32 or noise of 25.
+//
+// The crown sits 1px in from its cell's top-left (versus_reference.png); the model is padded by
+// that 1px of black cell interior on every side, and tried 1px off in every direction.
+const CROWN_OFFSET = 1;
+const CROWN_MODEL = correlationModel(CROWN_TEMPLATE.rows, CROWN_OFFSET);
 
-	return distance !== null && distance <= maxDistance;
+// Correlation needed to count a cell as holding a crown. Measured across every versus fixture
+// under every axis and profile of drMarioDegrade.js: a real crown scores 0.74 or more, an empty
+// cell (within a real grid) 0.02 at most. On its own the crown shape is too small to rule out
+// look-alikes elsewhere -- other screens' content where the grid would be scored up to 0.69 --
+// which is what the grid gate below is for.
+export const CROWN_MIN_CORRELATION = 0.4;
+
+// readCrowns() only reads crowns when the grid's own frame is actually there
+// (crownGridAlignment() at least this): 0.82 or more on every versus fixture under every
+// degradation above, at most 0.35 on any non-versus screen. Without it, a menu or single-player
+// screen could read as crowns -- and the views treat 0-0 crowns on a menu as "the match is over,
+// reset" (see drmario_versus_drmc.html's checkMatchState()).
+export const CROWN_GRID_MIN_ALIGNMENT = 0.6;
+
+function cellOrigins(origin) {
+	const { CROWN_GRID } = VERSUS;
+	const cells = [];
+
+	for (let col = 0; col < CROWN_GRID.cols; col++) {
+		for (let row = 0; row < CROWN_GRID.rows; row++) {
+			cells.push({
+				col,
+				row,
+				x: origin.x + col * CROWN_GRID.colPitch,
+				y: origin.y + row * CROWN_GRID.rowPitch,
+			});
+		}
+	}
+
+	return cells;
+}
+
+// Every cell's crown correlation (column-major: 1P's three cells top-to-bottom, then 2P's),
+// regardless of the grid gate -- for diagnostics.
+export function crownCellScores(image, origin) {
+	return cellOrigins(origin).map(({ x, y }) =>
+		bestCorrelationNear(image, x + CROWN_OFFSET, y + CROWN_OFFSET, CROWN_MODEL)
+	);
 }
 
 // Where the grid's first cell interior sits: VERSUS.CROWN_GRID's own x/y by default (a whole
@@ -51,47 +95,31 @@ function gridOrigin(options) {
 // Every cell's crown-template distance (null for empty cells), for calibrationSnap.js to score
 // alignment by how well actual crowns read, alongside crownGridAlignment()'s frame score.
 export function crownCellDistances(image, origin) {
-	const { CROWN_GRID } = VERSUS;
-	const distances = [];
-
-	for (let col = 0; col < CROWN_GRID.cols; col++) {
-		for (let row = 0; row < CROWN_GRID.rows; row++) {
-			distances.push(
-				crownDistance(
-					image,
-					origin.x + col * CROWN_GRID.colPitch,
-					origin.y + row * CROWN_GRID.rowPitch
-				)
-			);
-		}
-	}
-
-	return distances;
+	return cellOrigins(origin).map(({ x, y }) => crownDistance(image, x, y));
 }
 
-// Reads one player's column of the crown grid (col 0 for 1P, col 1 for 2P). Returns
+// Reads both players' columns of the crown grid (col 0 for 1P, col 1 for 2P). Each is
 // { cells, wins }: `cells` is the 3 row states top-to-bottom, `wins` is just how many of them
 // are filled -- which row fills first as a player wins rounds hasn't been observed yet (see
-// constants.js VERSUS.CROWN_GRID), so this deliberately doesn't assume a fill order.
-function readColumn(image, col, options) {
-	const { CROWN_GRID } = VERSUS;
-	const origin = gridOrigin(options);
-	const cells = [];
-
-	for (let row = 0; row < CROWN_GRID.rows; row++) {
-		const cellX = origin.x + col * CROWN_GRID.colPitch;
-		const cellY = origin.y + row * CROWN_GRID.rowPitch;
-		cells.push(hasCrown(image, cellX, cellY, options));
-	}
-
-	return { cells, wins: cells.filter(Boolean).length };
-}
-
+// constants.js VERSUS.CROWN_GRID), so this deliberately doesn't assume a fill order. With no
+// grid on screen, every cell reads empty.
 export function readCrowns(image, options = {}) {
-	return {
-		player1: readColumn(image, 0, options),
-		player2: readColumn(image, 1, options),
+	const origin = gridOrigin(options);
+	const minCorrelation = options.minCorrelation ?? CROWN_MIN_CORRELATION;
+	const gridPresent =
+		crownGridAlignment(image, origin) >= CROWN_GRID_MIN_ALIGNMENT;
+	const scores = gridPresent ? crownCellScores(image, origin) : [];
+	const { rows } = VERSUS.CROWN_GRID;
+
+	const column = col => {
+		const cells = [];
+		for (let row = 0; row < rows; row++) {
+			cells.push(gridPresent && scores[col * rows + row] >= minCorrelation);
+		}
+		return { cells, wins: cells.filter(Boolean).length };
 	};
+
+	return { player1: column(0), player2: column(1) };
 }
 
 // --- crownGridAlignment ----------------------------------------------------------------------

@@ -1,73 +1,83 @@
 // Reads a bottle's round/match result state -- STAGE CLEAR, GAME OVER, or (versus only) an
 // immediate topout mark -- from raw pixel data. Same DOM-free { width, height, data } image
-// shape as BoardOCR.js/PanelOCR.js/CrownOCR.js; see shapeMatch.js for the shared sampling/
-// matching machinery all four modules build on.
+// shape as BoardOCR.js/PanelOCR.js/CrownOCR.js.
 //
 // Both result-overlay boxes replace the bottle's contents entirely and are anchored to the
-// bottle's own position (see resultTemplates.js for why one fixed oversized sample region
-// covers both), so readResult() takes a `field` the same way BoardOCR.identifyCell() does --
-// constants.FIELD for single-player, VERSUS.BOTTLE_1P/BOTTLE_2P for versus.
+// bottle's own position (see resultTemplates.js), so readResult() takes a `field` the same way
+// BoardOCR.identifyCell() does -- constants.FIELD for single-player, VERSUS.BOTTLE_1P/BOTTLE_2P
+// for versus.
+//
+// Matching is a normalized cross-correlation of the image's luma against each box's shape
+// (resultTemplates.js's lit/unlit rows), not the lit/unlit cutoff + mismatch count every other
+// reader uses. These boxes are big multi-tone graphics -- red border, yellow fill, black text and
+// gaps, some lines a single pixel wide -- and no single brightness cutoff splits them cleanly
+// once a capture softens them: measured with tests/helpers/drMarioDegrade.js, the old fixed
+// cutoff lost the boxes at 0.35 NES px of blur, a black level of 32 or noise of 25 (every
+// thin dark line between bright areas fills in, and the mismatch count runs into the
+// hundreds), and the adaptive one (shapeMatch.js) drops the red border entirely since its
+// cutoff lands above red's luma. Correlation ignores gain and offset (capture levels, gamma
+// mostly) and degrades gracefully under blur instead of falling off a cliff (see shapeMatch.js's
+// correlationModel(), including the slight template smoothing that keeps scores up under blur).
 
 import { RESULT_BOX_TEMPLATES, TOPOUT_TEMPLATE } from './resultTemplates.js';
-import {
-	sampleRegion,
-	trimToContent,
-	matchBestTemplate,
-} from './shapeMatch.js';
+import { correlationModel, bestCorrelationNear } from './shapeMatch.js';
 
-// Both boxes are sampled from this same bottle-relative rectangle regardless of which one (if
-// either) is actually showing -- generous enough to contain the taller of the two (STAGE
-// CLEAR); GAME OVER's shorter box just trims to a smaller region within it, the same way a
-// bottle cell's content trims within its 8x8 sample.
-const RESULT_BOX_OFFSET = { x: 2, y: 10, w: 60, h: 68 };
+// Where each graphic's top-left sits, relative to the bottle's playfield origin -- measured on
+// every result fixture (both boxes share x and a vertical center, so GAME OVER's shorter box
+// sits 8px lower than STAGE CLEAR's). The topout mark sits lower and is much smaller, since
+// (unlike the two boxes) it doesn't replace the bottle's contents -- the overflowed pieces stay
+// frozen and visible above it.
+const PLACEMENTS = [
+	{ template: RESULT_BOX_TEMPLATES[0], result: 'stage_clear', x: 2, y: 10 },
+	{ template: RESULT_BOX_TEMPLATES[1], result: 'game_over', x: 2, y: 18 },
+	{ template: TOPOUT_TEMPLATE, result: 'topout', x: 13, y: 73 },
+];
 
-// The topout mark sits lower and is much smaller, since (unlike the two boxes above) it doesn't
-// replace the bottle's contents -- the overflowed pieces stay frozen and visible above it.
-const TOPOUT_OFFSET = { x: 13, y: 73, w: 32, h: 30 };
+// Each placement is also tried 1px off in every direction, absorbing small calibration error.
+const SEARCH_RADIUS = 1;
 
-// Both templates are large (thousands of pixels) clean geometric shapes -- solid borders/fills
-// -- with nothing else in this game resembling them at even a fraction of this pixel count, so
-// a genuine match should score at or near 0 and there's no risk of confusion with normal
-// gameplay (scattered small virus/pill shapes) even with a generous allowance for capture noise.
-const DEFAULT_MAX_DISTANCE = 40;
+// Correlation needed to accept a match. Measured across every fixture under every axis and
+// profile of tests/helpers/drMarioDegrade.js: a real box scores 0.63 or more (0.65 clean, up to
+// ~0.79 under moderate blur), any other placement -- gameplay, menus, title, pause, the other
+// box's placement on a real result screen -- 0.28 at most.
+export const RESULT_MIN_CORRELATION = 0.5;
 
-export function readResult(image, field, options = {}) {
-	const maxDistance = options.maxDistance ?? DEFAULT_MAX_DISTANCE;
+const MODELS = PLACEMENTS.map(p => ({
+	...p,
+	model: correlationModel(p.template.rows),
+}));
 
-	const boxGrid = sampleRegion(
-		image,
-		field.x + RESULT_BOX_OFFSET.x,
-		field.y + RESULT_BOX_OFFSET.y,
-		RESULT_BOX_OFFSET.w,
-		RESULT_BOX_OFFSET.h
-	);
-	const boxTrimmed = trimToContent(boxGrid);
+// Each result's best correlation (-1..1) at this bottle: { stage_clear, game_over, topout }.
+// Exposed for diagnostics; readResult() is the decision.
+export function resultScores(image, field) {
+	const scores = {};
 
-	if (boxTrimmed) {
-		const litGrid = boxTrimmed.map(row => row.map(p => p.lit));
-		const { template, distance } = matchBestTemplate(
-			litGrid,
-			RESULT_BOX_TEMPLATES
+	for (const { result, x, y, model } of MODELS) {
+		scores[result] = bestCorrelationNear(
+			image,
+			field.x + x,
+			field.y + y,
+			model,
+			SEARCH_RADIUS
 		);
-
-		if (distance <= maxDistance) return template.result;
 	}
 
-	const topoutGrid = sampleRegion(
-		image,
-		field.x + TOPOUT_OFFSET.x,
-		field.y + TOPOUT_OFFSET.y,
-		TOPOUT_OFFSET.w,
-		TOPOUT_OFFSET.h
-	);
-	const topoutTrimmed = trimToContent(topoutGrid);
+	return scores;
+}
 
-	if (topoutTrimmed) {
-		const litGrid = topoutTrimmed.map(row => row.map(p => p.lit));
-		const { distance } = matchBestTemplate(litGrid, [TOPOUT_TEMPLATE]);
+// 'stage_clear' | 'game_over' | 'topout' | 'playing'. Assumes a bottle is on screen (see
+// ScreenOCR.hasBottle()).
+export function readResult(image, field, options = {}) {
+	const minCorrelation = options.minCorrelation ?? RESULT_MIN_CORRELATION;
+	let result = 'playing';
+	let best = minCorrelation;
 
-		if (distance <= maxDistance) return 'topout';
+	for (const [name, score] of Object.entries(resultScores(image, field))) {
+		if (score >= best) {
+			best = score;
+			result = name;
+		}
 	}
 
-	return 'playing';
+	return result;
 }

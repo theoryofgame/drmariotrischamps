@@ -237,3 +237,99 @@ export function matchBestTemplate(litGrid, templates) {
 
 	return best;
 }
+
+// --- Correlation matching -------------------------------------------------------------------
+//
+// For graphics no single lit/unlit cutoff splits cleanly once a capture softens them (big
+// multi-tone boxes, small detailed icons -- see ResultOCR.js/CrownOCR.js): a normalized
+// cross-correlation of the image's luma against a template's shape, which ignores gain and
+// offset (capture levels, most of gamma) and degrades gracefully under blur instead of falling
+// off a cliff.
+
+// The templates are lit/unlit silhouettes of crisp pixel art; correlating against them softened
+// slightly (a separable [0.5, 1, 0.5] kernel) costs a little on a clean capture but keeps the
+// score high under blur, where every 1px line smears into its neighbors -- measured on the
+// result boxes, the sharp version dropped to 0.31 at 1 NES px of blur, this one stays above 0.77.
+const CORRELATION_SMOOTHING = 0.5;
+
+// Builds a correlation model from template rows ('.' unlit, anything else lit), with `pad`
+// unlit pixels added on every side (so the dark surround the shape should sit in counts too).
+export function correlationModel(rows, pad = 0) {
+	const th = rows.length;
+	const tw = rows[0].length;
+	const w = tw + pad * 2;
+	const h = th + pad * 2;
+	const lit = (x, y) => {
+		const tx = x - pad;
+		const ty = y - pad;
+		return tx >= 0 && ty >= 0 && tx < tw && ty < th && rows[ty][tx] !== '.'
+			? 1
+			: 0;
+	};
+
+	const values = new Float64Array(w * h);
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			let sum = 0;
+			let weight = 0;
+			for (let dy = -1; dy <= 1; dy++) {
+				for (let dx = -1; dx <= 1; dx++) {
+					const k =
+						(dx ? CORRELATION_SMOOTHING : 1) * (dy ? CORRELATION_SMOOTHING : 1);
+					sum += k * lit(x + dx, y + dy);
+					weight += k;
+				}
+			}
+			values[y * w + x] = sum / weight;
+		}
+	}
+
+	// Centered once here, so each correlation is a single pass over the image.
+	let mean = 0;
+	for (const v of values) mean += v;
+	mean /= values.length;
+	let norm = 0;
+	for (let i = 0; i < values.length; i++) {
+		values[i] -= mean;
+		norm += values[i] * values[i];
+	}
+
+	return { w, h, pad, values, norm: Math.sqrt(norm) };
+}
+
+// Correlation (-1..1) of the image's luma against `model` with the model's top-left at
+// (x0, y0). A flat region (no variance at all) scores 0.
+export function correlateAt(image, x0, y0, { w, h, values, norm }) {
+	const n = w * h;
+	let sumA = 0;
+	let sumAA = 0;
+	let sumAB = 0;
+
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			const a = luma(...getPixel(image, x0 + x, y0 + y));
+			sumA += a;
+			sumAA += a * a;
+			sumAB += a * values[y * w + x];
+		}
+	}
+
+	// The model is already centered, so sumAB is the covariance as is.
+	const varA = sumAA - (sumA * sumA) / n;
+	return varA > 0 ? sumAB / (Math.sqrt(varA) * norm) : 0;
+}
+
+// Best correlation with the *template's* top-left (padding excluded) anywhere within `radius`
+// pixels of (x, y).
+export function bestCorrelationNear(image, x, y, model, radius = 1) {
+	let best = -1;
+	for (let dy = -radius; dy <= radius; dy++) {
+		for (let dx = -radius; dx <= radius; dx++) {
+			best = Math.max(
+				best,
+				correlateAt(image, x - model.pad + dx, y - model.pad + dy, model)
+			);
+		}
+	}
+	return best;
+}

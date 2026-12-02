@@ -163,6 +163,17 @@ describe('Dr. Mario versus mode', () => {
 			});
 		});
 
+		it.each(['level19_low_speed.png', 'menu_1p.png', 'title_screen.png'])(
+			'reads no crowns where there is no crown grid (%s)',
+			fixture => {
+				// These screens have content where the grid would be that loosely resembles a crown
+				// (up to 0.69 correlation measured) -- readCrowns() only reads cells once the grid's
+				// own frame is there.
+				const crowns = readCrowns(loadFixture(fixture));
+				expect(crowns.player1.wins + crowns.player2.wins).toBe(0);
+			}
+		);
+
 		it('reads the same at an explicit grid origin (an independently-captured region)', () => {
 			// Shift the whole frame 7px right/5px down: the grid now sits at origin + (7, 5).
 			const shifted = {
