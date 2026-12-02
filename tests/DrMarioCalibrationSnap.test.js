@@ -9,6 +9,8 @@ import {
 	resampleNearest,
 	captureRegion,
 	snapAllRegions,
+	describeSnapHealth,
+	liveRegionHealth,
 } from '../public/producer/drmario/calibrationSnap.js';
 import { deriveAllRegionsFromScreen } from '../public/producer/drmario/calibrationMath.js';
 import { wallAlignmentScore } from '../public/producer/drmario/ScreenOCR.js';
@@ -222,5 +224,47 @@ describe('Dr. Mario calibration auto-snap', () => {
 		expect(regions.next_pill).toEqual(seed.next_pill);
 		// ...without holding back every other region.
 		expect(health.field && health.top && health.speed).toBe(true);
+	});
+
+	it('describeSnapHealth() names what failed, or says everything is fine', () => {
+		expect(describeSnapHealth(ALL_HEALTHY)).toBe(
+			'All regions snapped and reading.'
+		);
+		expect(describeSnapHealth({ ...ALL_HEALTHY, next_pill: false })).toMatch(
+			/^Snapped 6\/7\. next pill unreadable/
+		);
+		const none = Object.fromEntries(
+			Object.keys(ALL_HEALTHY).map(name => [name, false])
+		);
+		expect(describeSnapHealth(none)).toMatch(/^Nothing readable/);
+	});
+
+	it('liveRegionHealth() reports per-region reads, and unknown off-bottle', () => {
+		const digit = value => ({ value, distance: 0, bestGuess: value });
+		const panelDebug = {
+			top: [digit(1), digit(0)],
+			score: [digit(0), digit(null)],
+			level: [digit(5)],
+			virus: [digit(2), digit(4)],
+			speed: { value: 'hi', distance: 0, bestGuess: 'hi' },
+		};
+		const pill = { type: 'pill' };
+
+		expect(
+			liveRegionHealth(
+				{ hasBottle: true, nextPill: { left: pill, right: pill } },
+				panelDebug
+			)
+		).toEqual({ ...ALL_HEALTHY, score: false });
+
+		const offBottle = liveRegionHealth(
+			{ hasBottle: false, nextPill: null },
+			panelDebug
+		);
+		expect([offBottle.field, offBottle.next_pill]).toEqual([false, null]);
+
+		expect(Object.values(liveRegionHealth(null, null))).toEqual(
+			Object.keys(ALL_HEALTHY).map(() => null)
+		);
 	});
 });

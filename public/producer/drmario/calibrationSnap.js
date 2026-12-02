@@ -342,3 +342,63 @@ export function snapAllRegions(video, seedRegions) {
 
 	return { regions, health, snapped };
 }
+
+// --- Shared UI helpers (producer.js, harness.js) -------------------------------------------
+
+const SNAP_FAILURE_HINTS = {
+	field: 'bottle not found -- re-seed with a fresh click above',
+	next_pill:
+		'next pill unreadable -- it may have been caught blank mid-throw; try again',
+	top: 'TOP unreadable',
+	score: 'SCORE unreadable',
+	level: 'LEVEL unreadable',
+	virus: 'VIRUS unreadable',
+	speed: 'SPEED unreadable',
+};
+
+// One-line status for a snapAllRegions() result's `health`, naming what didn't snap and why.
+export function describeSnapHealth(health) {
+	const names = Object.keys(health);
+	const failed = names.filter(name => !health[name]);
+
+	if (failed.length === names.length) {
+		return 'Nothing readable -- start a level so gameplay is on screen, then press Auto-snap.';
+	}
+	if (failed.length) {
+		return `Snapped ${names.length - failed.length}/${names.length}. ${failed
+			.map(name => SNAP_FAILURE_HINTS[name])
+			.join('; ')}.`;
+	}
+	return 'All regions snapped and reading.';
+}
+
+// Live per-region health from one single-player DrMarioOCR frame and its panel debug read
+// (DrMarioOCR.getLastPanelDebug()): true reading, false not, null can't tell. The ongoing "is it
+// working" signal after a snap, and the way to tell a calibration problem (one region failing)
+// from a capture problem (everything failing with gameplay clearly on screen). The bottle and
+// next pill are null rather than false while there's no bottle on screen at all (paused, menus),
+// since nothing there could read anyway; the panels are read regardless.
+export function liveRegionHealth(result, panelDebug) {
+	const names = Object.keys(CALIBRATION_REGIONS);
+	if (!result || !panelDebug) {
+		return Object.fromEntries(names.map(name => [name, null]));
+	}
+
+	const health = {
+		field: result.hasBottle,
+		next_pill: result.hasBottle
+			? result.nextPill?.left.type === 'pill' &&
+				result.nextPill?.right.type === 'pill'
+			: null,
+	};
+
+	for (const name of names) {
+		if (name in health) continue;
+		const debug = panelDebug[name];
+		health[name] = Array.isArray(debug)
+			? debug.every(digit => digit.value !== null)
+			: debug?.value != null;
+	}
+
+	return health;
+}

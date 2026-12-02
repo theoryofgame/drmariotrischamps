@@ -17,7 +17,11 @@ import {
 	calibrationFromBottleRect,
 	bottleRectFromCalibration,
 } from './calibrationMath.js';
-import { snapAllRegions } from './calibrationSnap.js';
+import {
+	snapAllRegions,
+	describeSnapHealth,
+	liveRegionHealth,
+} from './calibrationSnap.js';
 import RoundTracker from './RoundTracker.js';
 import Connection from '/js/connection.js';
 import {
@@ -506,17 +510,6 @@ const snapCanvas = document.createElement('canvas');
 const snapCtx = snapCanvas.getContext('2d', { willReadFrequently: true });
 const autoSnapStatusEl = document.getElementById('auto-snap-status');
 
-const SNAP_FAILURE_HINTS = {
-	field: 'bottle not found -- re-seed by clicking the bottle above',
-	next_pill:
-		'next pill unreadable -- it may have been caught blank mid-throw; try again',
-	top: 'TOP unreadable',
-	score: 'SCORE unreadable',
-	level: 'LEVEL unreadable',
-	virus: 'VIRUS unreadable',
-	speed: 'SPEED unreadable',
-};
-
 function grabVideoFrame() {
 	snapCanvas.width = video.videoWidth;
 	snapCanvas.height = video.videoHeight;
@@ -551,20 +544,7 @@ function runAutoSnap() {
 		);
 		applyCalibration({ ...calibration, regions });
 
-		const failed = Object.keys(health).filter(name => !health[name]);
-
-		if (failed.length === Object.keys(health).length) {
-			autoSnapStatusEl.textContent =
-				'Nothing readable -- start a level so gameplay is on screen, then press Auto-snap.';
-		} else if (failed.length) {
-			autoSnapStatusEl.textContent = `Snapped ${
-				Object.keys(health).length - failed.length
-			}/${Object.keys(health).length}. ${failed
-				.map(name => SNAP_FAILURE_HINTS[name])
-				.join('; ')}.`;
-		} else {
-			autoSnapStatusEl.textContent = 'All regions snapped and reading.';
-		}
+		autoSnapStatusEl.textContent = describeSnapHealth(health);
 	}, 20);
 }
 
@@ -792,11 +772,7 @@ function formatFieldDebug(name, debug) {
 		: debug.map(formatEntry).join('  ');
 }
 
-// Live per-region badge, from what this frame actually read -- the ongoing "is it working"
-// signal after a snap, and the way to tell a calibration problem (one region ✗) from a capture
-// problem (everything ✗ with gameplay clearly on screen). Next pill and the bottle are '–'
-// rather than ✗ while there's no bottle on screen at all (paused, menus), since nothing there
-// could read anyway; the panels are read regardless (see DrMarioOCR's panel debug).
+// Live per-region badge (see calibrationSnap.js's liveRegionHealth()).
 function setRegionHealth(name, state) {
 	const el = regionHealthEls[name];
 	const [cls, text] =
@@ -810,28 +786,9 @@ function setRegionHealth(name, state) {
 }
 
 function updateRegionHealth(result) {
-	const panelDebug = ocr.getLastPanelDebug();
-
-	if (!result || !panelDebug) {
-		Object.keys(regionHealthEls).forEach(name => setRegionHealth(name, null));
-		return;
-	}
-
-	PANEL_FIELD_NAMES.forEach(name => {
-		const debug = panelDebug[name];
-		const ok = Array.isArray(debug)
-			? debug.every(digit => digit.value !== null)
-			: debug.value !== null;
-		setRegionHealth(name, ok);
-	});
-
-	setRegionHealth('field', result.hasBottle);
-	setRegionHealth(
-		'next_pill',
-		result.hasBottle
-			? result.nextPill?.left.type === 'pill' &&
-					result.nextPill?.right.type === 'pill'
-			: null
+	const health = liveRegionHealth(result, ocr.getLastPanelDebug());
+	Object.entries(health).forEach(([name, state]) =>
+		setRegionHealth(name, state)
 	);
 }
 

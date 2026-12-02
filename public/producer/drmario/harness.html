@@ -70,6 +70,18 @@
 			.region-debug .miss {
 				color: #f66;
 			}
+			.region-health {
+				margin-left: 6px;
+			}
+			.health-ok {
+				color: #4c4;
+			}
+			.health-bad {
+				color: #f66;
+			}
+			.health-unknown {
+				color: #777;
+			}
 			.board-grid {
 				display: grid;
 				gap: 1px;
@@ -164,12 +176,19 @@
 			</div>
 
 			<div id="region-finetune-section">
-				<h3>1b. Fine-tune each region (single-player only)</h3>
+				<h3>1b. Auto-snap, then check each region (single-player only)</h3>
 				<p class="hint">
-					Each box shows exactly what that region currently captures -- adjust a
-					region's own X/Y/W/H directly if it looks wrong; this never affects
+					With a level in progress on screen, the quick seed above automatically
+					snaps every region below to where it reads best (or press Auto-snap to
+					redo it). Each box then shows what that region captures and a live
+					badge:
+					<span class="health-ok">&#10003;</span> reading,
+					<span class="health-bad">&#10007;</span> not reading. If a region
+					stays &#10007; during play, adjust its own X/Y/W/H; this never affects
 					any other region. Saved automatically.
 				</p>
+				<button id="auto-snap">Auto-snap regions</button>
+				<span id="auto-snap-status" class="hint"></span>
 				<div id="region-calibration"></div>
 			</div>
 		</section>

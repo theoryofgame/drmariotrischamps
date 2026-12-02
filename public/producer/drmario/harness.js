@@ -10,6 +10,11 @@ import {
 } from './constants.js';
 import { DrMarioOCR } from './DrMarioOCR.js';
 import { deriveAllRegionsFromScreen } from './calibrationMath.js';
+import {
+	snapAllRegions,
+	describeSnapHealth,
+	liveRegionHealth,
+} from './calibrationSnap.js';
 import RoundTracker from './RoundTracker.js';
 import {
 	playVideoFromDevice,
@@ -178,6 +183,7 @@ const REGION_PREVIEW_SCALE = 3;
 const regionInputs = {};
 const PANEL_FIELD_NAMES = ['top', 'score', 'level', 'virus', 'speed'];
 const regionDebugEls = {};
+const regionHealthEls = {};
 
 // field is the only region with a margin at all -- see producer.js's own identical setup for the
 // full reasoning (this mirrors it directly).
@@ -203,6 +209,11 @@ Object.entries(CALIBRATION_REGIONS).forEach(([name, { size }]) => {
 
 	const title = document.createElement('h4');
 	title.textContent = name;
+	const healthEl = document.createElement('span');
+	healthEl.className = 'region-health health-unknown';
+	healthEl.textContent = '–';
+	title.appendChild(healthEl);
+	regionHealthEls[name] = healthEl;
 	box.appendChild(title);
 
 	const previewHolder = document.createElement('div');
@@ -356,8 +367,58 @@ previewCanvas.addEventListener('click', event => {
 			screen: screenRect,
 			regions: deriveAllRegionsFromScreen(screenRect),
 		});
+
+		// Single-player: snap every region from that seed straight away (see producer.js).
+		if (layoutSelect.value !== LAYOUT.VERSUS) runAutoSnap();
 	}
 });
+
+// --- Calibration auto-snap (single-player) -------------------------------------------------
+//
+// Same as producer.js's: see calibrationSnap.js. The frame comes from its own offscreen canvas,
+// not previewCanvas, which has the green calibration box drawn into it.
+const snapCanvas = document.createElement('canvas');
+const snapCtx = snapCanvas.getContext('2d', { willReadFrequently: true });
+const autoSnapStatusEl = document.getElementById('auto-snap-status');
+
+function grabVideoFrame() {
+	snapCanvas.width = video.videoWidth;
+	snapCanvas.height = video.videoHeight;
+	snapCtx.drawImage(video, 0, 0);
+	const { width, height, data } = snapCtx.getImageData(
+		0,
+		0,
+		snapCanvas.width,
+		snapCanvas.height
+	);
+	return { width, height, data };
+}
+
+function runAutoSnap() {
+	if (!calibration?.regions) {
+		autoSnapStatusEl.textContent =
+			'Click the screen corners in the preview above first (step 1).';
+		return;
+	}
+	if (video.readyState < 2) {
+		autoSnapStatusEl.textContent = 'No video yet -- pick a source first.';
+		return;
+	}
+
+	autoSnapStatusEl.textContent = 'Snapping...';
+
+	// Let the status paint before the (sub-second, but synchronous) search blocks the page.
+	setTimeout(() => {
+		const { regions, health } = snapAllRegions(
+			grabVideoFrame(),
+			calibration.regions
+		);
+		applyCalibration({ ...calibration, regions });
+		autoSnapStatusEl.textContent = describeSnapHealth(health);
+	}, 20);
+}
+
+document.getElementById('auto-snap').addEventListener('click', runAutoSnap);
 
 async function populateDevices() {
 	const devices = await getConnectedDevices('videoinput');
@@ -546,6 +607,21 @@ function updatePanelDebug() {
 	});
 }
 
+// Live per-region badge (see calibrationSnap.js's liveRegionHealth()).
+function updateRegionHealth(result) {
+	const health = liveRegionHealth(result, ocr.getLastPanelDebug());
+	Object.entries(health).forEach(([name, state]) => {
+		const [cls, text] =
+			state === true
+				? ['health-ok', '✓']
+				: state === false
+					? ['health-bad', '✗']
+					: ['health-unknown', '–'];
+		regionHealthEls[name].className = `region-health ${cls}`;
+		regionHealthEls[name].textContent = text;
+	});
+}
+
 function loop() {
 	requestAnimationFrame(loop);
 
@@ -565,7 +641,10 @@ function loop() {
 	);
 
 	const result = ocr.processVideoFrame({ video });
-	if (layoutSelect.value !== LAYOUT.VERSUS) updatePanelDebug();
+	if (layoutSelect.value !== LAYOUT.VERSUS) {
+		updatePanelDebug();
+		updateRegionHealth(result);
+	}
 	if (result) renderResult(result);
 }
 requestAnimationFrame(loop);
