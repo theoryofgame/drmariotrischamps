@@ -9,118 +9,156 @@
 // -- or pause -- could otherwise look like an ordinary in-progress round to something like
 // RoundTracker.js.
 //
-// hasBottle's fix is cheap: every bottle has a cyan wall at a fixed position relative to its own
-// `field.x`/`field.y` (confirmed against real captures of pause.png, title_screen.png,
-// menu_1p.png, menu_2p.png -- none show that color there, where every gameplay capture on hand
-// does), so checking those two points is enough to gate all three screens at once without
-// needing to identify any of them individually.
-//
 // isTitleScreen exists for a narrower reason: a player can soft-reset the console mid-round
 // (a controller command, not a menu action RoundTracker could otherwise infer from), which jumps
 // straight to the title screen with no 'game_over'/'topout' on the way -- hasBottle alone can't
 // tell that apart from pause or the settings menu, and RoundTracker needs to specifically know
 // "back at the title screen" to end a round that's stuck mid-play with no other signal that it's
-// over. The title screen's decorative checkerboard alternates between two greens (0,82,0) and
-// (13,148,0) -- see the tile-pitch measurement in git history -- and confirmed against every
-// fixture on hand, the darker shade alone isn't unique (some ordinary gameplay levels' own
-// checkerboard uses it too, e.g. level13_low_speed.png), but the brighter one never appears
-// anywhere except the title screen.
+// over.
+//
+// Both checks matter together for safety: RoundTracker ends an in-progress round when a frame
+// reads hasBottle false AND isTitleScreen true, so a gameplay frame misread both ways fakes a
+// soft reset. Both were originally exact-RGB, closest-single-pixel checks, which the robustness
+// harness (tests/helpers/drMarioDegrade.js) showed failing on exactly that combination: chroma
+// bleed desaturates the bottle's 1px cyan wall lines out of RGB tolerance (hasBottle -> false),
+// and noise eventually pushes one of 256 dark-green gameplay pixels within tolerance of the
+// title's bright green (isTitleScreen -> true). Both now key on structure measured over many
+// pixels instead of one pixel's exact color.
 
-import { getPixel } from './shapeMatch.js';
+import { getPixel, luma } from './shapeMatch.js';
 
-const WALL_COLOR = [0x48, 0xce, 0xdf];
+// --- hasBottle -----------------------------------------------------------------------------
+//
+// Every bottle's side wall is the same striped frame along the playfield's full height,
+// measured off every gameplay fixture (single-player and versus): reading outward from the
+// playfield's edge, 8 pixels of dark / cyan / dark / white / 2 background pixels / dark / cyan.
+// The 2 "background" pixels are the level's own decorative checkerboard color (black on level 0,
+// grey on level 5, ...), so they're don't-cares. Cyan and white are both far brighter than the
+// dark gaps, and that luma pattern survives chroma bleed (which only smears color), levels,
+// gamma and color casts -- unlike the cyan's exact RGB, the original signal.
+//
+// Patterns read left to right in screen space. 'L' = lit (wall line), 'D' = dark gap,
+// '?' = don't care. LEFT starts 8px left of field.x; RIGHT starts at field.x + field.w.
+const LEFT_WALL_PATTERN = 'DLDL??DL';
+const RIGHT_WALL_PATTERN = 'LD??LDLD';
+const WALL_PATTERN_WIDTH = 8;
 
-// A clean emulator screenshot matches WALL_COLOR at distance 0, and the closest any non-gameplay
-// screen (pause/title/menu) comes at the same coordinates is ~15000 -- huge margin either side
-// (see the probe that established this in git history/PR discussion). Real captured video won't
-// be that clean -- compression, chroma blur, capture-device color calibration drift (see
-// COLOR_PALETTE's comment in constants.js for the same concern applied to pill colors) -- so this
-// stays generous relative to the observed 0 rather than tight against it, while remaining
-// nowhere near the ~15000 floor where a false positive would become possible.
-const WALL_COLOR_MAX_DISTANCE = 6000;
+// Rows checked: one per bottle cell row, at the middle of each, spanning the whole playfield
+// height (the pattern holds on every one of them -- the neck taper and rounded floor sit outside
+// this range).
+const WALL_ROW_COUNT = 16;
+const WALL_ROW_PITCH = 8;
+const WALL_ROW_FIRST_OFFSET = 4;
 
-// Offsets from `field`'s origin to a point on each outer wall, comfortably inside the bottle's
-// body (not the neck taper or the rounded floor) -- see BoardOCR.js's FIELD/VERSUS.BOTTLE_1P/2P
-// for how `field` itself is derived. Same y offset and wall-to-interior distance hold for both
-// single-player's and versus's bottles, since every bottle shares FIELD's y origin and wall
-// thickness.
-const LEFT_WALL_OFFSET = { x: -7, y: 28 };
-const RIGHT_WALL_OFFSET_X_PAD = 6; // wall sits field.w + 6 past field.x, mirroring the left wall's -7
+// Horizontal search, in reference pixels, for calibration that's off by a pixel or two (the
+// reason every reader here samples with some slack -- see sampleRegion()). One shift is chosen
+// per side, shared by all of that side's rows: a real wall is one straight vertical structure.
+const WALL_SHIFT_SEARCH = 2;
 
-// Every other reader in this project samples a small block (see shapeMatch.js's sampleRegion())
-// rather than a single exact pixel, specifically so a capture calibration that's off by a pixel
-// or two -- normal for a hand-clicked crop rectangle against real video, unlike these pixel-exact
-// fixture screenshots -- doesn't silently break identification. hasBottle originally checked one
-// bare pixel per side instead; that read fine against the fixtures (which is all it was verified
-// against) but reportedly always read as "no bottle" against real captured video in the harness.
-// Sampling a block and taking its closest match gives the same jitter tolerance every other
-// reader already has.
-const WALL_SAMPLE_RADIUS = 2; // -> a 5x5 block around each check point
+// A row matches when its dimmest expected-lit pixel is still at least this much brighter (in
+// luma) than its brightest expected-dark pixel. Clean contrast is ~168 (cyan) vs 0; this leaves
+// room for blur pulling wall lines down / gaps up, and for noise.
+const WALL_MIN_ROW_CONTRAST = 32;
 
-// Top-left corner of the title screen, comfortably clear of the "Dr. MARIO" pill logo and the
-// menu box below it -- pure checkerboard. Sized to one full tile pitch (16px, alternating every
-// 8px -- see the header comment) so it's guaranteed to include a bright tile no matter how a
-// small calibration offset shifts which exact pixels land here, the same reasoning as
-// WALL_SAMPLE_RADIUS above.
-const TITLE_GREEN_SAMPLE_REGION = { x: 8, y: 8, w: 16, h: 16 };
-const TITLE_GREEN = [13, 148, 0];
+// How many of WALL_ROW_COUNT rows must match on each side. Not all of them: game pieces never
+// cover the wall, but heavy noise or blur can knock out individual rows, and no non-bottle
+// screen comes anywhere close (no matching rows at all on pause/title/menu fixtures).
+const WALL_MIN_MATCHING_ROWS = 10;
 
-// The bright title-screen green matches at distance 0 on the clean fixture and never appears
-// anywhere else on hand at any distance worth naming -- but this can't be as generous as
-// WALL_COLOR_MAX_DISTANCE, since the *dark* half of this same checkerboard pair is shared with
-// some ordinary gameplay levels' own decorative background (see the header comment), so too loose
-// a threshold risks drifting into false positives against real capture noise on those levels.
-const TITLE_GREEN_MAX_DISTANCE = 2500;
+function rowMatchesPattern(image, x0, y, pattern) {
+	let minLit = Infinity;
+	let maxDark = -Infinity;
 
-function colorDistance(a, b) {
-	return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+	for (let i = 0; i < pattern.length; i++) {
+		if (pattern[i] === '?') continue;
+		const v = luma(...getPixel(image, x0 + i, y));
+		if (pattern[i] === 'L') minLit = Math.min(minLit, v);
+		else maxDark = Math.max(maxDark, v);
+	}
+
+	return minLit - maxDark >= WALL_MIN_ROW_CONTRAST;
 }
 
-// Scans a rectangular region and returns the smallest distance to `color` found anywhere in it.
-function closestColorDistanceInRegion(image, region, color) {
-	let best = Infinity;
+function wallMatches(image, x0, field, pattern) {
+	let bestRows = 0;
 
-	for (let y = region.y; y < region.y + region.h; y++) {
-		for (let x = region.x; x < region.x + region.w; x++) {
-			const dist = colorDistance(getPixel(image, x, y), color);
-			if (dist < best) best = dist;
+	for (let shift = -WALL_SHIFT_SEARCH; shift <= WALL_SHIFT_SEARCH; shift++) {
+		let rows = 0;
+
+		for (let r = 0; r < WALL_ROW_COUNT; r++) {
+			const y = field.y + WALL_ROW_FIRST_OFFSET + r * WALL_ROW_PITCH;
+			if (rowMatchesPattern(image, x0 + shift, y, pattern)) rows++;
+		}
+
+		bestRows = Math.max(bestRows, rows);
+	}
+
+	return bestRows >= WALL_MIN_MATCHING_ROWS;
+}
+
+// Sampling reaches at most WALL_PATTERN_WIDTH + WALL_SHIFT_SEARCH (10) reference pixels outside
+// the playfield on either side -- within constants.js's FIELD_MARGIN (12), so this still works
+// on single-player's independently-calibrated field region canvas.
+export function hasBottle(image, field) {
+	return (
+		wallMatches(
+			image,
+			field.x - WALL_PATTERN_WIDTH,
+			field,
+			LEFT_WALL_PATTERN
+		) && wallMatches(image, field.x + field.w, field, RIGHT_WALL_PATTERN)
+	);
+}
+
+// --- isTitleScreen -------------------------------------------------------------------------
+//
+// The title screen's background is a checkerboard of two greens -- (0,82,0) and (13,148,0) --
+// in flat 8x8 tiles, and its top-left corner is pure checkerboard, clear of the logo and menu
+// box. Every gameplay level's checkerboard instead pairs some color with BLACK (measured on every
+// fixture: purple, grey, and a dark green identical to the title's darker shade), and the
+// setup menus' corner is pink/orange. So "all four tiles of a 2x2 block are green" is unique to
+// the title screen, and it's a hue test, not an exact-color one -- it survives levels, gamma,
+// color casts and chroma bleed.
+//
+// Each tile is judged by the average of its inner 4x4 pixels (averaging cancels noise; skipping
+// a 2px border keeps calibration offsets and chroma bleed from mixing in the neighboring tile).
+const TITLE_TILES = [
+	{ x: 8, y: 8 },
+	{ x: 16, y: 8 },
+	{ x: 8, y: 16 },
+	{ x: 16, y: 16 },
+];
+const TITLE_TILE_INSET = 2;
+const TITLE_TILE_SAMPLE = 4;
+
+// How far green must exceed both red and blue (0-255 units) for a tile to count as green. The
+// darker title green clears this by ~80 on a clean capture, and still by ~25 under heavy gamma;
+// a black gameplay tile averages ~0 even under strong noise.
+const TITLE_GREEN_MARGIN = 16;
+
+function tileAverage(image, tile) {
+	const sum = [0, 0, 0];
+
+	for (let y = 0; y < TITLE_TILE_SAMPLE; y++) {
+		for (let x = 0; x < TITLE_TILE_SAMPLE; x++) {
+			const rgb = getPixel(
+				image,
+				tile.x + TITLE_TILE_INSET + x,
+				tile.y + TITLE_TILE_INSET + y
+			);
+			sum[0] += rgb[0];
+			sum[1] += rgb[1];
+			sum[2] += rgb[2];
 		}
 	}
 
-	return best;
-}
-
-function closestWallDistance(image, x, y) {
-	return closestColorDistanceInRegion(
-		image,
-		{
-			x: x - WALL_SAMPLE_RADIUS,
-			y: y - WALL_SAMPLE_RADIUS,
-			w: WALL_SAMPLE_RADIUS * 2 + 1,
-			h: WALL_SAMPLE_RADIUS * 2 + 1,
-		},
-		WALL_COLOR
-	);
-}
-
-export function hasBottle(image, field) {
-	const y = field.y + LEFT_WALL_OFFSET.y;
-	const left = closestWallDistance(image, field.x + LEFT_WALL_OFFSET.x, y);
-	const right = closestWallDistance(
-		image,
-		field.x + field.w + RIGHT_WALL_OFFSET_X_PAD,
-		y
-	);
-
-	return left <= WALL_COLOR_MAX_DISTANCE && right <= WALL_COLOR_MAX_DISTANCE;
+	const n = TITLE_TILE_SAMPLE * TITLE_TILE_SAMPLE;
+	return sum.map(v => v / n);
 }
 
 export function isTitleScreen(image) {
-	return (
-		closestColorDistanceInRegion(
-			image,
-			TITLE_GREEN_SAMPLE_REGION,
-			TITLE_GREEN
-		) <= TITLE_GREEN_MAX_DISTANCE
-	);
+	return TITLE_TILES.every(tile => {
+		const [r, g, b] = tileAverage(image, tile);
+		return g - Math.max(r, b) >= TITLE_GREEN_MARGIN;
+	});
 }

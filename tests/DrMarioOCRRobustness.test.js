@@ -4,7 +4,16 @@ import path from 'path';
 import { PNG } from 'pngjs';
 import { fileURLToPath } from 'url';
 
-import { degrade } from './helpers/drMarioDegrade.js';
+import {
+	degrade,
+	DEGRADATION_AXES,
+	DEGRADATION_PROFILES,
+} from './helpers/drMarioDegrade.js';
+import { FIELD, VERSUS } from '../public/producer/drmario/constants.js';
+import {
+	hasBottle,
+	isTitleScreen,
+} from '../public/producer/drmario/ScreenOCR.js';
 import {
 	readAll,
 	compareReads,
@@ -30,11 +39,18 @@ function loadFixture(filename) {
 
 const ALL_READERS = null;
 
-// The readers that use a per-region adaptive lit/unlit cutoff (shapeMatch.js's
-// adaptiveLumaThreshold()) rather than the fixed one: bottle cells, the next-pill preview, and
-// the score/level/virus/speed panel. These survive conditions the fixed-cutoff readers
-// (result box, crowns, hasBottle, isTitleScreen) don't yet, so they're pinned separately.
-const ADAPTIVE_READERS = ['board', 'nextPill', 'panel'];
+// The readers hardened against capture degradation so far: bottle cells, the next-pill preview
+// and the score/level/virus/speed panel (per-region adaptive cutoff -- shapeMatch.js's
+// adaptiveLumaThreshold()), plus hasBottle/isTitleScreen (structural checks -- see
+// ScreenOCR.js). These survive conditions the result-box and crown readers don't yet, so they're
+// pinned separately.
+const ROBUST_READERS = [
+	'board',
+	'nextPill',
+	'panel',
+	'hasBottle',
+	'isTitleScreen',
+];
 
 const PASSING_CONDITIONS = {
 	'slight blur (0.2 NES px)': [{ blur: 0.2 }, ALL_READERS],
@@ -50,14 +66,14 @@ const PASSING_CONDITIONS = {
 	'0.4px calibration offset': [{ offsetX: 0.4, offsetY: 0.4 }, ALL_READERS],
 	'0.2% calibration scale error': [{ scale: 1.002 }, ALL_READERS],
 
-	'moderate blur (0.35 NES px)': [{ blur: 0.35 }, ADAPTIVE_READERS],
-	'heavy noise (sigma 18)': [{ noise: 18 }, ADAPTIVE_READERS],
+	'moderate blur (0.35 NES px)': [{ blur: 0.35 }, ROBUST_READERS],
+	'heavy noise (sigma 18)': [{ noise: 18 }, ROBUST_READERS],
 	'badly lifted blacks (40)': [
 		{ blackLevel: 40, whiteLevel: 205 },
-		ADAPTIVE_READERS,
+		ROBUST_READERS,
 	],
-	'gamma 0.8': [{ gamma: 0.8 }, ADAPTIVE_READERS],
-	'gamma 2.0': [{ gamma: 2 }, ADAPTIVE_READERS],
+	'gamma 0.8': [{ gamma: 0.8 }, ROBUST_READERS],
+	'gamma 2.0': [{ gamma: 2 }, ROBUST_READERS],
 	'composite capture card profile': [
 		{
 			blackLevel: 16,
@@ -67,7 +83,7 @@ const PASSING_CONDITIONS = {
 			noise: 6,
 			gain: [1.05, 1, 0.95],
 		},
-		ADAPTIVE_READERS,
+		ROBUST_READERS,
 	],
 };
 
@@ -106,6 +122,33 @@ describe('Dr. Mario OCR robustness to capture degradation', () => {
 			expect(failures).toEqual([]);
 		});
 	}
+
+	// The safety property behind ScreenOCR.js's design: RoundTracker ends an in-progress round
+	// when a frame reads hasBottle false AND isTitleScreen true (a console soft reset), so a
+	// gameplay frame must never read that way, however bad the capture -- missing a bottle alone
+	// just pauses tracking, but this combination silently ends a live round. Checked at the
+	// harshest level of every degradation axis plus every combined profile.
+	it('never mistakes a gameplay frame for a soft reset, at any modeled capture quality', () => {
+		const conditions = [
+			...Object.values(DEGRADATION_AXES).map(levels => levels.at(-1)),
+			...Object.values(DEGRADATION_PROFILES),
+		];
+		const fakeResets = [];
+
+		for (const { file, layout, image } of fixtures) {
+			if (layout === 'screen') continue;
+			const field = layout === 'versus' ? VERSUS.BOTTLE_1P : FIELD;
+
+			for (const options of conditions) {
+				const degraded = degrade(image, options);
+				if (!hasBottle(degraded, field) && isTitleScreen(degraded)) {
+					fakeResets.push(`${file} ${JSON.stringify(options)}`);
+				}
+			}
+		}
+
+		expect(fakeResets).toEqual([]);
+	});
 
 	it('degrade() is deterministic for a given seed', () => {
 		const { image } = fixtures[0];
