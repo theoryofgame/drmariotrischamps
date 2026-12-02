@@ -40,7 +40,9 @@ const DIGIT_WIDTH = CELL_SIZE - 1;
 // CELL_SIZE to the right (see constants.js REFERENCE_LOCATIONS -- 'DDDDDDD' for TOP/SCORE,
 // 'DD' for LEVEL/VIRUS).
 function readDigitDebug(image, x, y, height, options) {
-	const grid = sampleRegion(image, x, y, DIGIT_WIDTH, height, true);
+	const grid = sampleRegion(image, x, y, DIGIT_WIDTH, height, true, {
+		adaptive: true,
+	});
 	const trimmed = trimToContent(grid);
 
 	// blank slot: not expected for a numeric field, but be defensive -- nothing lit at all, so
@@ -101,7 +103,9 @@ export function readNumber(image, location, options = {}) {
 // is built directly on this.
 export function readSpeedDebug(image, location, options = {}) {
 	const { crop } = location;
-	const grid = sampleRegion(image, crop.x, crop.y, crop.w, crop.h, true);
+	const grid = sampleRegion(image, crop.x, crop.y, crop.w, crop.h, true, {
+		adaptive: true,
+	});
 	const litGrid = grid.map(row => row.map(p => p.lit));
 	const maxDistance = options.maxDistance ?? DEFAULT_MAX_DISTANCE;
 	const { template, distance } = matchBestTemplate(litGrid, SPEED_TEMPLATES);

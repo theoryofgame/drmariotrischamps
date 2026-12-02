@@ -76,7 +76,9 @@ function identifyTile(image, tileX, tileY, options, extra) {
 	const maxDistance = options.maxDistance ?? DEFAULT_MAX_DISTANCE;
 	const height = options.height ?? CELL_SIZE;
 
-	const grid = sampleRegion(image, tileX, tileY, CELL_SIZE, height);
+	const grid = sampleRegion(image, tileX, tileY, CELL_SIZE, height, false, {
+		adaptive: true,
+	});
 	const trimmed = trimToContent(grid);
 
 	if (!trimmed) {

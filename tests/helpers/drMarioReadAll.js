@@ -94,10 +94,15 @@ export function readerOf(key) {
 // Compares a degraded read against the clean one. Board cells are split into "unknown"
 // (the reader declined to guess -- recoverable, RoundTracker tolerates it) vs "wrong"
 // (confidently misread -- much worse, it corrupts piece/virus/garbage detection).
+//
+// Keys the clean read itself couldn't identify ('unknown' -- e.g. a cell hidden under a TOPOUT
+// box) have no ground truth, so they're skipped rather than scored either way.
 export function compareReads(clean, degraded) {
 	const byReader = {};
 
 	for (const key of Object.keys(clean)) {
+		if (clean[key] === 'unknown') continue;
+
 		const reader = readerOf(key);
 		const stats = (byReader[reader] ??= {
 			total: 0,

@@ -18,27 +18,110 @@ export function getPixel(image, x, y) {
 	return [image.data[idx], image.data[idx + 1], image.data[idx + 2]];
 }
 
+// Minimum gap between a region's dark and bright cluster means (see adaptiveLumaThreshold())
+// for the region to count as having any content at all. Clean content contrast is far above
+// this -- the dimmest real case, a red sprite body (luma ~87) on black, still clears it with
+// room to spare even with limited-range RGB squeezing it to ~63 -- while a genuinely empty
+// region (blank bottle cell) under capture noise splits into two clusters only a noise-width
+// apart. Tuned against tests/helpers/drMarioDegrade.js (`npm run drmario-robustness`).
+const MIN_CLUSTER_CONTRAST = 40;
+
+// Picks a lit/unlit luma cutoff from a region's own pixels rather than a fixed value, via
+// iterative two-cluster ("isodata") thresholding: start at the mean, then repeatedly move the
+// cutoff to the midpoint of the mean luma below and above it until it settles. Returns null
+// when the two clusters are closer than MIN_CLUSTER_CONTRAST -- a uniform region with nothing
+// to read.
+//
+// Why not a fixed cutoff: LIT_LUMA_THRESHOLD sits right above pure black, which only works for
+// a pixel-exact capture. A capture card's softness lifts the black next to every sprite (and
+// lifts black text on the score panel) well past it, and limited-range RGB lifts black past it
+// outright (see the robustness harness). Why not a simple min/max midpoint: red's body (luma
+// ~87) sits far below its own highlights (~165), so a midpoint against the brightest pixel
+// would drop most of a red sprite; cluster means weight by how many pixels sit at each level.
+export function adaptiveLumaThreshold(lumas) {
+	let threshold = 0;
+	for (const v of lumas) threshold += v;
+	threshold /= lumas.length;
+
+	let lowMean = 0;
+	let highMean = 0;
+
+	for (let iteration = 0; iteration < 16; iteration++) {
+		let lowSum = 0,
+			lowCount = 0,
+			highSum = 0,
+			highCount = 0;
+
+		for (const v of lumas) {
+			if (v > threshold) {
+				highSum += v;
+				highCount++;
+			} else {
+				lowSum += v;
+				lowCount++;
+			}
+		}
+
+		if (!lowCount || !highCount) return null;
+
+		lowMean = lowSum / lowCount;
+		highMean = highSum / highCount;
+		const next = (lowMean + highMean) / 2;
+
+		if (Math.abs(next - threshold) < 0.5) {
+			threshold = next;
+			break;
+		}
+		threshold = next;
+	}
+
+	return highMean - lowMean < MIN_CLUSTER_CONTRAST ? null : threshold;
+}
+
 // Samples a width x height rectangle of pixels into a grid of { lit, rgb }. "lit" means bright
 // (a sprite pixel against the bottle's black background) unless `invert` is set, which means
 // dark instead -- the score panel is the opposite arrangement, black text on a light
 // background, so PanelOCR.js reads it with invert: true.
+//
+// `options.adaptive` replaces the fixed LIT_LUMA_THRESHOLD with one computed from this region's
+// own pixels (see adaptiveLumaThreshold()); a region with no meaningful contrast comes back with
+// nothing lit. Only for regions small enough to be dominated by one piece of content against
+// its background (a bottle cell, a digit) -- callers sampling large mixed regions keep the
+// fixed cutoff their templates were derived with.
 export function sampleRegion(
 	image,
 	regionX,
 	regionY,
 	width,
 	height,
-	invert = false
+	invert = false,
+	options = {}
 ) {
+	const pixels = [];
+	const lumas = [];
+
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const rgb = getPixel(image, regionX + x, regionY + y);
+			pixels.push(rgb);
+			lumas.push(luma(...rgb));
+		}
+	}
+
+	const threshold = options.adaptive
+		? adaptiveLumaThreshold(lumas)
+		: LIT_LUMA_THRESHOLD;
+
 	const grid = [];
 
 	for (let y = 0; y < height; y++) {
 		const row = [];
 
 		for (let x = 0; x < width; x++) {
-			const rgb = getPixel(image, regionX + x, regionY + y);
-			const bright = luma(...rgb) > LIT_LUMA_THRESHOLD;
-			row.push({ lit: invert ? !bright : bright, rgb });
+			const i = y * width + x;
+			const bright = threshold !== null && lumas[i] > threshold;
+			const lit = threshold === null ? false : invert ? !bright : bright;
+			row.push({ lit, rgb: pixels[i] });
 		}
 
 		grid.push(row);
