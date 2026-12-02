@@ -237,14 +237,14 @@
 		<section id="calibration-section">
 			<h3>1. Quick seed</h3>
 			<p class="hint">
-				Single-player only: the bottle, next-pill preview, and TOP/SCORE/LEVEL/
-				SPEED/VIRUS panels are each captured and calibrated independently below
-				(step 2) -- different remote captures can crop or letterbox the screen
-				inconsistently (extra overscan rows, a template that crops tighter at
-				the bottom, etc.), so no single whole-screen rectangle can reliably
-				locate all of them at once. This step just gives every region below a
-				reasonable starting value in one click, which you can then fix up
-				individually where it's actually off.
+				Every part of the screen the OCR reads -- each bottle, next-pill
+				preview, panel field and (versus) the crown grid -- is captured and
+				calibrated independently below (step 2) -- different remote captures can
+				crop or letterbox the screen inconsistently (extra overscan rows, a
+				template that crops tighter at the bottom, etc.), so no single
+				whole-screen rectangle can reliably locate all of them at once. This
+				step gives every region below a starting value in one click, and
+				auto-snap (step 2) then lines each one up on its own.
 			</p>
 			<label for="calibration-target">Click target</label>
 			<select id="calibration-target">
@@ -270,7 +270,7 @@
 			</div>
 
 			<div id="region-finetune-section">
-				<h3>2. Auto-snap, then check each region (single-player only)</h3>
+				<h3>2. Auto-snap, then check each region</h3>
 				<p class="hint">
 					With a level in progress on screen, the quick seed above automatically
 					snaps every region below to where it reads best (or press Auto-snap to

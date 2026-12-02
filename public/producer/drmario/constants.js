@@ -73,7 +73,8 @@ export const REFERENCE_LOCATIONS = {
 	},
 };
 
-// Single-player-only independent per-region calibration (see DrMarioOCR.js) -- each region below
+// Independent per-region calibration (see DrMarioOCR.js; versus's own set is
+// CALIBRATION_REGIONS_VERSUS, further down) -- each region below
 // is captured from its own video-pixel crop and resampled to its own fixed `size`, regardless of
 // that raw crop's own pixel dimensions, rather than being read as a fixed offset within one
 // shared 256x224 frame the way REFERENCE_LOCATIONS above still describes. This directly mirrors
@@ -99,6 +100,7 @@ export const FIELD_MARGIN = 12;
 
 export const CALIBRATION_REGIONS = {
 	field: {
+		kind: 'field',
 		refPoint: { x: FIELD.x - FIELD_MARGIN, y: FIELD.y - FIELD_MARGIN },
 		size: { w: FIELD.w + FIELD_MARGIN * 2, h: FIELD.h + FIELD_MARGIN * 2 },
 		// the true playfield interior's own position within its own margin-padded captured
@@ -106,6 +108,7 @@ export const CALIBRATION_REGIONS = {
 		local: { x: FIELD_MARGIN, y: FIELD_MARGIN, w: FIELD.w, h: FIELD.h },
 	},
 	next_pill: {
+		kind: 'next_pill',
 		refPoint: { x: NEXT_PILL.x, y: NEXT_PILL.y },
 		size: { w: CELL_SIZE * 2, h: 7 },
 		local: { x: 0, y: 0 },
@@ -116,6 +119,7 @@ export const CALIBRATION_REGIONS = {
 	// REFERENCE_LOCATIONS' own existing shape exactly, just with crop.x/y zeroed to be local to
 	// this region's own captured canvas instead of an offset into the shared 256x224 frame.
 	top: {
+		kind: 'digits',
 		refPoint: {
 			x: REFERENCE_LOCATIONS.top.crop.x,
 			y: REFERENCE_LOCATIONS.top.crop.y,
@@ -135,6 +139,7 @@ export const CALIBRATION_REGIONS = {
 		},
 	},
 	score: {
+		kind: 'digits',
 		refPoint: {
 			x: REFERENCE_LOCATIONS.score.crop.x,
 			y: REFERENCE_LOCATIONS.score.crop.y,
@@ -154,6 +159,7 @@ export const CALIBRATION_REGIONS = {
 		},
 	},
 	level: {
+		kind: 'digits',
 		refPoint: {
 			x: REFERENCE_LOCATIONS.level.crop.x,
 			y: REFERENCE_LOCATIONS.level.crop.y,
@@ -173,6 +179,7 @@ export const CALIBRATION_REGIONS = {
 		},
 	},
 	virus: {
+		kind: 'digits',
 		refPoint: {
 			x: REFERENCE_LOCATIONS.virus.crop.x,
 			y: REFERENCE_LOCATIONS.virus.crop.y,
@@ -192,6 +199,7 @@ export const CALIBRATION_REGIONS = {
 		},
 	},
 	speed: {
+		kind: 'speed',
 		refPoint: {
 			x: REFERENCE_LOCATIONS.speed.crop.x,
 			y: REFERENCE_LOCATIONS.speed.crop.y,
@@ -275,6 +283,93 @@ export const REFERENCE_LOCATIONS_VERSUS = {
 	virus_1p: { crop: { x: 110, y: 184, w: 15, h: 7 }, pattern: 'DD' },
 	virus_2p: { crop: { x: 131, y: 184, w: 15, h: 7 }, pattern: 'DD' },
 };
+
+// Versus's own independently-calibrated regions -- the same model as single-player's
+// CALIBRATION_REGIONS above (same entry shape, same `kind`s), and for the same reason: one shared
+// whole-screen transform can't represent a capture cropped differently top vs bottom. Names are
+// distinct from single-player's so both layouts' regions can live side by side in one stored
+// calibration (switching layouts then doesn't throw the other layout's tuning away).
+//
+// `crowns` is the one region with no single-player counterpart: the round-wins grid's whole
+// magenta frame plus CROWN_MARGIN of the light-blue panel around it on every side -- the frame is
+// always on screen, crowns or not, which is what lets calibrationSnap.js align this region even
+// before anyone has won a round (CrownOCR.crownGridAlignment()). Measured on versus_p1_med_speed
+// .png: frame lines at x 112/127-128/143 and y 88/103-104/119-120/135, light blue beyond.
+const CROWN_MARGIN = 4;
+const CROWN_FRAME = {
+	x: VERSUS.CROWN_GRID.x - 1,
+	y: VERSUS.CROWN_GRID.y - 1,
+	w: VERSUS.CROWN_GRID.colPitch + VERSUS.CROWN_GRID.cellW + 2,
+	h: 2 * VERSUS.CROWN_GRID.rowPitch + VERSUS.CROWN_GRID.cellH + 2,
+};
+
+function fieldRegion(bottle) {
+	return {
+		kind: 'field',
+		refPoint: { x: bottle.x - FIELD_MARGIN, y: bottle.y - FIELD_MARGIN },
+		size: { w: bottle.w + FIELD_MARGIN * 2, h: bottle.h + FIELD_MARGIN * 2 },
+		local: { x: FIELD_MARGIN, y: FIELD_MARGIN, w: bottle.w, h: bottle.h },
+	};
+}
+
+function nextPillRegion(position) {
+	return {
+		kind: 'next_pill',
+		refPoint: { x: position.x, y: position.y },
+		size: { w: CELL_SIZE * 2, h: 7 },
+		local: { x: 0, y: 0 },
+	};
+}
+
+function panelRegion({ crop, ...rest }) {
+	return {
+		kind: rest.kind === 'enum' ? 'speed' : 'digits',
+		refPoint: { x: crop.x, y: crop.y },
+		size: { w: crop.w, h: crop.h },
+		local: { crop: { x: 0, y: 0, w: crop.w, h: crop.h }, ...rest },
+	};
+}
+
+export const CALIBRATION_REGIONS_VERSUS = {
+	field_1p: fieldRegion(VERSUS.BOTTLE_1P),
+	field_2p: fieldRegion(VERSUS.BOTTLE_2P),
+	next_pill_1p: nextPillRegion(VERSUS.NEXT_PILL_1P),
+	next_pill_2p: nextPillRegion(VERSUS.NEXT_PILL_2P),
+	level_1p: panelRegion(REFERENCE_LOCATIONS_VERSUS.level_1p),
+	level_2p: panelRegion(REFERENCE_LOCATIONS_VERSUS.level_2p),
+	speed_1p: panelRegion(REFERENCE_LOCATIONS_VERSUS.speed_1p),
+	speed_2p: panelRegion(REFERENCE_LOCATIONS_VERSUS.speed_2p),
+	virus_1p: panelRegion(REFERENCE_LOCATIONS_VERSUS.virus_1p),
+	virus_2p: panelRegion(REFERENCE_LOCATIONS_VERSUS.virus_2p),
+	crowns: {
+		kind: 'crowns',
+		refPoint: {
+			x: CROWN_FRAME.x - CROWN_MARGIN,
+			y: CROWN_FRAME.y - CROWN_MARGIN,
+		},
+		size: {
+			w: CROWN_FRAME.w + CROWN_MARGIN * 2,
+			h: CROWN_FRAME.h + CROWN_MARGIN * 2,
+		},
+		// where CrownOCR's grid origin (VERSUS.CROWN_GRID.x/y) lands in this region's canvas
+		local: {
+			x: VERSUS.CROWN_GRID.x - (CROWN_FRAME.x - CROWN_MARGIN),
+			y: VERSUS.CROWN_GRID.y - (CROWN_FRAME.y - CROWN_MARGIN),
+		},
+	},
+};
+
+// Every region of both layouts, by name (names never collide) -- for code that only has a name.
+export const ALL_CALIBRATION_REGIONS = {
+	...CALIBRATION_REGIONS,
+	...CALIBRATION_REGIONS_VERSUS,
+};
+
+export function calibrationRegionsFor(layout) {
+	return layout === LAYOUT.VERSUS
+		? CALIBRATION_REGIONS_VERSUS
+		: CALIBRATION_REGIONS;
+}
 
 export const CONFIGS = {
 	[LAYOUT.SINGLE_PLAYER]: {

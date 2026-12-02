@@ -19,8 +19,13 @@ import {
 	identifyNextPill,
 } from '../public/producer/drmario/BoardOCR.js';
 import { readNumber, readSpeed } from '../public/producer/drmario/PanelOCR.js';
+import { readCrowns } from '../public/producer/drmario/CrownOCR.js';
 import {
 	CALIBRATION_REGIONS,
+	CALIBRATION_REGIONS_VERSUS,
+	REFERENCE_LOCATIONS_VERSUS,
+	VERSUS,
+	LAYOUT,
 	FIELD,
 	REFERENCE_SIZE,
 } from '../public/producer/drmario/constants.js';
@@ -266,5 +271,194 @@ describe('Dr. Mario calibration auto-snap', () => {
 		expect(Object.values(liveRegionHealth(null, null))).toEqual(
 			Object.keys(ALL_HEALTHY).map(() => null)
 		);
+	});
+});
+
+// --- Versus ----------------------------------------------------------------------------------
+
+const PLAYERS = ['1p', '2p'];
+
+// What DrMarioOCR.js's versus path reads at these regions (per-region captures).
+function readVersusRegions(video, regions) {
+	const img = name => captureRegion(video, name, regions[name]);
+	const local = name => CALIBRATION_REGIONS_VERSUS[name].local;
+	const out = {};
+
+	for (const p of PLAYERS) {
+		out[`board_${p}`] = scanBoard(img(`field_${p}`), {
+			field: local(`field_${p}`),
+		}).map(row => row.map(cellIdentity));
+		const pill = identifyNextPill(img(`next_pill_${p}`), {
+			position: local(`next_pill_${p}`),
+		});
+		out[`next_${p}`] = [cellIdentity(pill.left), cellIdentity(pill.right)];
+		out[`level_${p}`] = readNumber(img(`level_${p}`), local(`level_${p}`));
+		out[`speed_${p}`] = readSpeed(img(`speed_${p}`), local(`speed_${p}`));
+		out[`virus_${p}`] = readNumber(img(`virus_${p}`), local(`virus_${p}`));
+	}
+	out.crowns = readCrowns(img('crowns'), { origin: local('crowns') });
+
+	return out;
+}
+
+// The same reads, the way versus worked before it had regions: everything from one 256x224 frame.
+function readVersusWholeScreen(image) {
+	const out = {};
+
+	for (const p of PLAYERS) {
+		const P = p.toUpperCase();
+		out[`board_${p}`] = scanBoard(image, { field: VERSUS[`BOTTLE_${P}`] }).map(
+			row => row.map(cellIdentity)
+		);
+		const pill = identifyNextPill(image, {
+			position: VERSUS[`NEXT_PILL_${P}`],
+		});
+		out[`next_${p}`] = [cellIdentity(pill.left), cellIdentity(pill.right)];
+		out[`level_${p}`] = readNumber(
+			image,
+			REFERENCE_LOCATIONS_VERSUS[`level_${p}`]
+		);
+		out[`speed_${p}`] = readSpeed(
+			image,
+			REFERENCE_LOCATIONS_VERSUS[`speed_${p}`]
+		);
+		out[`virus_${p}`] = readNumber(
+			image,
+			REFERENCE_LOCATIONS_VERSUS[`virus_${p}`]
+		);
+	}
+	out.crowns = readCrowns(image);
+
+	return out;
+}
+
+function snapAndReadVersus(image, videoOptions, seed) {
+	const video = renderVideo(image, videoOptions);
+	const { regions, health } = snapAllRegions(video, seed);
+
+	return {
+		regions,
+		health,
+		atSeed: readVersusRegions(video, seed),
+		atSnap: readVersusRegions(video, regions),
+		atTruth: readVersusRegions(
+			video,
+			deriveAllRegionsFromScreen(TRUE_SCREEN, LAYOUT.VERSUS)
+		),
+	};
+}
+
+const ALL_HEALTHY_VERSUS = Object.fromEntries(
+	Object.keys(CALIBRATION_REGIONS_VERSUS).map(name => [name, true])
+);
+
+const VERSUS_FIXTURES = [
+	'versus_reference.png',
+	'versus_p1_med_speed.png',
+	'versus_left_player_clear.png',
+	'versus_left_player_topout.png',
+	'versus_game_over_left_wins.png',
+];
+
+describe('Dr. Mario versus calibration regions and auto-snap', () => {
+	it.each(VERSUS_FIXTURES)(
+		'reads %s per-region exactly as the whole-screen versus read did',
+		fixture => {
+			const image = loadFixture(fixture);
+			const video = renderVideo(image, {});
+
+			expect(
+				readVersusRegions(
+					video,
+					deriveAllRegionsFromScreen(TRUE_SCREEN, LAYOUT.VERSUS)
+				)
+			).toEqual(readVersusWholeScreen(image));
+		}
+	);
+
+	it('recovers every versus region from a sloppy one-click seed', () => {
+		const { health, atSeed, atSnap, atTruth } = snapAndReadVersus(
+			loadFixture('versus_p1_med_speed.png'),
+			{},
+			deriveAllRegionsFromScreen(SLOPPY_SCREEN, LAYOUT.VERSUS)
+		);
+
+		expect(atSeed).not.toEqual(atTruth);
+		expect(health).toEqual(ALL_HEALTHY_VERSUS);
+		expect(atSnap).toEqual(atTruth);
+	});
+
+	it('recovers a non-uniformly cropped versus source (center panels offset from the bottles)', () => {
+		const seed = deriveAllRegionsFromScreen(SLOPPY_SCREEN, LAYOUT.VERSUS);
+		for (const name of Object.keys(seed)) {
+			if (!name.startsWith('field_') && !name.startsWith('next_pill_')) {
+				seed[name] = { ...seed[name], y: seed[name].y + 6 * VIDEO_SCALE.y };
+			}
+		}
+
+		const { health, atSeed, atSnap, atTruth } = snapAndReadVersus(
+			loadFixture('versus_reference.png'),
+			{},
+			seed
+		);
+
+		expect(atSeed).not.toEqual(atTruth);
+		expect(health).toEqual(ALL_HEALTHY_VERSUS);
+		expect(atSnap).toEqual(atTruth);
+	});
+
+	it('recovers from a sloppy seed on a degraded composite-style versus capture', () => {
+		const { health, atSeed, atSnap, atTruth } = snapAndReadVersus(
+			loadFixture('versus_reference.png'),
+			{
+				blackLevel: 16,
+				whiteLevel: 235,
+				blur: 0.35,
+				chromaBleed: 1.5,
+				noise: 6,
+				gain: [1.05, 1, 0.95],
+			},
+			deriveAllRegionsFromScreen(SLOPPY_SCREEN, LAYOUT.VERSUS)
+		);
+
+		expect(atSeed).not.toEqual(atTruth);
+		expect(health).toEqual(ALL_HEALTHY_VERSUS);
+		expect(atSnap).toEqual(atTruth);
+	});
+
+	it('aligns the crown grid by its frame before anyone has won a round', () => {
+		// Erase versus_reference.png's one crown: every cell interior back to black.
+		const image = loadFixture('versus_reference.png');
+		const { CROWN_GRID } = VERSUS;
+		for (let col = 0; col < CROWN_GRID.cols; col++) {
+			for (let row = 0; row < CROWN_GRID.rows; row++) {
+				for (let y = 0; y < CROWN_GRID.cellH; y++) {
+					for (let x = 0; x < CROWN_GRID.cellW; x++) {
+						const px = CROWN_GRID.x + col * CROWN_GRID.colPitch + x;
+						const py = CROWN_GRID.y + row * CROWN_GRID.rowPitch + y;
+						image.data.fill(
+							0,
+							(py * image.width + px) * 4,
+							(py * image.width + px) * 4 + 3
+						);
+					}
+				}
+			}
+		}
+
+		const { regions, health } = snapAndReadVersus(
+			image,
+			{},
+			deriveAllRegionsFromScreen(SLOPPY_SCREEN, LAYOUT.VERSUS)
+		);
+		const truth = deriveAllRegionsFromScreen(TRUE_SCREEN, LAYOUT.VERSUS).crowns;
+
+		expect(health.crowns).toBe(true);
+		for (const key of ['x', 'y', 'w', 'h']) {
+			const unit = key === 'x' || key === 'w' ? VIDEO_SCALE.x : VIDEO_SCALE.y;
+			expect(Math.abs(regions.crowns[key] - truth[key]) / unit).toBeLessThan(
+				0.5
+			);
+		}
 	});
 });

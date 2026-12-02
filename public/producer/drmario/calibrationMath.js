@@ -9,8 +9,8 @@ import {
 	REFERENCE_SIZE,
 	FIELD,
 	VERSUS,
-	CALIBRATION_REGIONS,
 	LAYOUT,
+	calibrationRegionsFor,
 } from './constants.js';
 
 // versus's own bottle geometry (VERSUS.BOTTLE_1P) has the same width/height as single-player's
@@ -56,25 +56,48 @@ export function bottleRectFromCalibration(calibrationRect, layout) {
 	};
 }
 
-// Single-player only -- generalizes the same "extrapolate from one known anchor" math above to
-// every CALIBRATION_REGIONS entry at once: the "quick seed" that gives every region a reasonable
-// starting value from one whole-screen (or bottle-anchored) click, which the operator can then
-// fix up independently per region wherever it's actually off (see constants.js's own comment on
+// Generalizes the same "extrapolate from one known anchor" math above to every one of a layout's
+// calibration regions at once (constants.js's CALIBRATION_REGIONS, or CALIBRATION_REGIONS_VERSUS):
+// the "quick seed" that gives every region a reasonable starting value from one whole-screen (or
+// bottle-anchored) click, which auto-snap (calibrationSnap.js) or the operator then fixes up
+// independently per region wherever it's actually off (see constants.js's own comment on
 // CALIBRATION_REGIONS for why one shared transform can't be trusted to get every region right on
 // a non-uniformly cropped source).
-export function deriveAllRegionsFromScreen(screenRect) {
+export function deriveAllRegionsFromScreen(
+	screenRect,
+	layout = LAYOUT.SINGLE_PLAYER
+) {
 	const scaleX = screenRect.w / REFERENCE_SIZE.w;
 	const scaleY = screenRect.h / REFERENCE_SIZE.h;
 	const regions = {};
 
-	Object.entries(CALIBRATION_REGIONS).forEach(([name, { refPoint, size }]) => {
-		regions[name] = {
-			x: screenRect.x + refPoint.x * scaleX,
-			y: screenRect.y + refPoint.y * scaleY,
-			w: size.w * scaleX,
-			h: size.h * scaleY,
-		};
-	});
+	Object.entries(calibrationRegionsFor(layout)).forEach(
+		([name, { refPoint, size }]) => {
+			regions[name] = {
+				x: screenRect.x + refPoint.x * scaleX,
+				y: screenRect.y + refPoint.y * scaleY,
+				w: size.w * scaleX,
+				h: size.h * scaleY,
+			};
+		}
+	);
 
 	return regions;
+}
+
+// A stored calibration holds both layouts' regions side by side (their names never collide), so
+// switching layouts keeps the other layout's tuning. One saved before a layout had regions at all
+// (versus, until it got its own) is missing that layout's set: seed it from `screen`, the same
+// way a fresh quick-seed click would, leaving every region already present untouched.
+export function withAllRegions(calibration) {
+	if (!calibration?.screen) return calibration;
+
+	return {
+		...calibration,
+		regions: {
+			...deriveAllRegionsFromScreen(calibration.screen, LAYOUT.SINGLE_PLAYER),
+			...deriveAllRegionsFromScreen(calibration.screen, LAYOUT.VERSUS),
+			...calibration.regions,
+		},
+	};
 }

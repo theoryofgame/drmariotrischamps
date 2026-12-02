@@ -2,19 +2,13 @@
 // whatever DrMarioOCR decodes each frame. See DrMarioOCR.js for the actual OCR logic -- this
 // file is just DOM glue around it.
 
-import {
-	LAYOUT,
-	REFERENCE_SIZE,
-	COLOR_PALETTE,
-	CALIBRATION_REGIONS,
-} from './constants.js';
+import { LAYOUT, REFERENCE_SIZE, COLOR_PALETTE } from './constants.js';
 import { DrMarioOCR } from './DrMarioOCR.js';
-import { deriveAllRegionsFromScreen } from './calibrationMath.js';
 import {
-	snapAllRegions,
-	describeSnapHealth,
-	liveRegionHealth,
-} from './calibrationSnap.js';
+	deriveAllRegionsFromScreen,
+	withAllRegions,
+} from './calibrationMath.js';
+import { createRegionCalibrationUI } from './regionCalibrationUI.js';
 import RoundTracker from './RoundTracker.js';
 import {
 	playVideoFromDevice,
@@ -59,10 +53,11 @@ function loadCalibration() {
 	// Old shape (before independent per-region calibration existed): a flat {x,y,w,h} whole-
 	// screen rect. Migrate it forward the same way producer.js does.
 	if (!parsed.regions) {
-		return { screen: parsed, regions: deriveAllRegionsFromScreen(parsed) };
+		return withAllRegions({ screen: parsed, regions: {} });
 	}
 
-	return parsed;
+	// Saved before versus had its own regions: seed them (see withAllRegions()).
+	return withAllRegions(parsed);
 }
 
 function saveCalibration(calibration) {
@@ -174,130 +169,26 @@ function updateCalInputs() {
 }
 updateCalInputs();
 
-// One small box per CALIBRATION_REGIONS entry -- see producer.js's own identical setup for the
-// full reasoning (this mirrors it directly, minus the bottle-anchored quick-seed mode, which
-// isn't ported here to keep this testing tool's own diff smaller).
-const regionCalibrationContainer =
-	document.getElementById('region-calibration');
-const REGION_PREVIEW_SCALE = 3;
-const regionInputs = {};
-const PANEL_FIELD_NAMES = ['top', 'score', 'level', 'virus', 'speed'];
-const regionDebugEls = {};
-const regionHealthEls = {};
-
-// field is the only region with a margin at all -- see producer.js's own identical setup for the
-// full reasoning (this mirrors it directly).
-function applyFieldPreviewCrop(previewHolder, canvas, hideMargin) {
-	const { local, size } = CALIBRATION_REGIONS.field;
-
-	if (hideMargin) {
-		previewHolder.style.width = `${local.w * REGION_PREVIEW_SCALE}px`;
-		previewHolder.style.height = `${local.h * REGION_PREVIEW_SCALE}px`;
-		canvas.style.marginLeft = `${-local.x * REGION_PREVIEW_SCALE}px`;
-		canvas.style.marginTop = `${-local.y * REGION_PREVIEW_SCALE}px`;
-	} else {
-		previewHolder.style.width = `${size.w * REGION_PREVIEW_SCALE}px`;
-		previewHolder.style.height = `${size.h * REGION_PREVIEW_SCALE}px`;
-		canvas.style.marginLeft = '0';
-		canvas.style.marginTop = '0';
-	}
-}
-
-Object.entries(CALIBRATION_REGIONS).forEach(([name, { size }]) => {
-	const box = document.createElement('div');
-	box.className = 'region-box';
-
-	const title = document.createElement('h4');
-	title.textContent = name;
-	const healthEl = document.createElement('span');
-	healthEl.className = 'region-health health-unknown';
-	healthEl.textContent = '–';
-	title.appendChild(healthEl);
-	regionHealthEls[name] = healthEl;
-	box.appendChild(title);
-
-	const previewHolder = document.createElement('div');
-	previewHolder.className = 'region-preview-holder';
-	const canvas = ocr.getRegionCanvas(name);
-	canvas.style.width = `${size.w * REGION_PREVIEW_SCALE}px`;
-	canvas.style.height = `${size.h * REGION_PREVIEW_SCALE}px`;
-	previewHolder.appendChild(canvas);
-	box.appendChild(previewHolder);
-
-	if (name === 'field') {
-		const toggleLabel = document.createElement('label');
-		const toggleInput = document.createElement('input');
-		toggleInput.type = 'checkbox';
-		toggleInput.checked = true;
-		toggleLabel.appendChild(toggleInput);
-		toggleLabel.appendChild(document.createTextNode(' Hide margin'));
-		box.insertBefore(toggleLabel, previewHolder);
-
-		applyFieldPreviewCrop(previewHolder, canvas, true);
-		toggleInput.addEventListener('change', () => {
-			applyFieldPreviewCrop(previewHolder, canvas, toggleInput.checked);
-		});
-	}
-
-	const inputs = {};
-	['x', 'y', 'w', 'h'].forEach(key => {
-		const label = document.createElement('label');
-		label.textContent = key.toUpperCase();
-		const input = document.createElement('input');
-		input.type = 'number';
-		box.appendChild(label);
-		box.appendChild(input);
-		inputs[key] = input;
-	});
-
-	// Panel (digit/word) fields only -- see producer.js's own identical setup for the full
-	// reasoning.
-	if (PANEL_FIELD_NAMES.includes(name)) {
-		const debugEl = document.createElement('div');
-		debugEl.className = 'region-debug';
-		box.appendChild(debugEl);
-		regionDebugEls[name] = debugEl;
-	}
-
-	regionCalibrationContainer.appendChild(box);
-	regionInputs[name] = inputs;
-
-	Object.values(inputs).forEach(input => {
-		input.addEventListener('input', () => {
-			applyCalibration({
-				...calibration,
-				regions: {
-					...(calibration?.regions ?? {}),
-					[name]: {
-						x: Number(inputs.x.value) || 0,
-						y: Number(inputs.y.value) || 0,
-						w: Number(inputs.w.value) || 1,
-						h: Number(inputs.h.value) || 1,
-					},
-				},
-			});
-		});
-	});
+// Per-region boxes and auto-snap, for whichever layout is selected (see regionCalibrationUI.js).
+const regionUI = createRegionCalibrationUI({
+	container: document.getElementById('region-calibration'),
+	snapButton: document.getElementById('auto-snap'),
+	snapStatusEl: document.getElementById('auto-snap-status'),
+	ocr,
+	video,
+	getLayout: () => layoutSelect.value,
+	getCalibration: () => calibration,
+	applyCalibration: next => applyCalibration(next),
+	noSeedMessage:
+		'Click the screen corners in the preview above first (step 1).',
 });
-
-function updateRegionInputs() {
-	Object.keys(CALIBRATION_REGIONS).forEach(name => {
-		const rect = calibration?.regions?.[name];
-		const inputs = regionInputs[name];
-		inputs.x.value = rect ? Math.round(rect.x) : '';
-		inputs.y.value = rect ? Math.round(rect.y) : '';
-		inputs.w.value = rect ? Math.round(rect.w) : '';
-		inputs.h.value = rect ? Math.round(rect.h) : '';
-	});
-}
-updateRegionInputs();
 
 function applyCalibration(next) {
 	calibration = next;
 	ocr.setCalibration(calibration);
 	saveCalibration(calibration);
 	updateCalInputs();
-	updateRegionInputs();
+	regionUI.updateInputs();
 }
 
 // Editing the whole-screen fields directly only ever touches `screen` -- deliberately does NOT
@@ -321,22 +212,9 @@ document.getElementById('cal-reset').addEventListener('click', () => {
 	applyCalibration(null);
 });
 
-// Independent per-region calibration is single-player only for now (see constants.js's
-// CALIBRATION_REGIONS comment) -- versus keeps calibrating just the whole screen, so showing 7
-// region boxes that don't affect anything in that layout would only be confusing.
-const regionFinetuneSection = document.getElementById(
-	'region-finetune-section'
-);
-
-function updateSectionVisibility() {
-	regionFinetuneSection.style.display =
-		layoutSelect.value === LAYOUT.VERSUS ? 'none' : '';
-}
-updateSectionVisibility();
-
 layoutSelect.addEventListener('change', () => {
 	ocr.setConfig({ layout: layoutSelect.value, calibration });
-	updateSectionVisibility();
+	regionUI.updateLayout();
 	buildResultsSkeleton();
 	buildTrackers();
 });
@@ -363,62 +241,19 @@ previewCanvas.addEventListener('click', event => {
 
 	if (w > 4 && h > 4) {
 		const screenRect = { x: x0, y: y0, w, h };
+		// Only this layout's regions are re-seeded; the other layout's tuning is kept.
 		applyCalibration({
 			screen: screenRect,
-			regions: deriveAllRegionsFromScreen(screenRect),
+			regions: {
+				...(calibration?.regions ?? {}),
+				...deriveAllRegionsFromScreen(screenRect, layoutSelect.value),
+			},
 		});
 
-		// Single-player: snap every region from that seed straight away (see producer.js).
-		if (layoutSelect.value !== LAYOUT.VERSUS) runAutoSnap();
+		// Snap every region from that seed straight away (see producer.js).
+		regionUI.runAutoSnap();
 	}
 });
-
-// --- Calibration auto-snap (single-player) -------------------------------------------------
-//
-// Same as producer.js's: see calibrationSnap.js. The frame comes from its own offscreen canvas,
-// not previewCanvas, which has the green calibration box drawn into it.
-const snapCanvas = document.createElement('canvas');
-const snapCtx = snapCanvas.getContext('2d', { willReadFrequently: true });
-const autoSnapStatusEl = document.getElementById('auto-snap-status');
-
-function grabVideoFrame() {
-	snapCanvas.width = video.videoWidth;
-	snapCanvas.height = video.videoHeight;
-	snapCtx.drawImage(video, 0, 0);
-	const { width, height, data } = snapCtx.getImageData(
-		0,
-		0,
-		snapCanvas.width,
-		snapCanvas.height
-	);
-	return { width, height, data };
-}
-
-function runAutoSnap() {
-	if (!calibration?.regions) {
-		autoSnapStatusEl.textContent =
-			'Click the screen corners in the preview above first (step 1).';
-		return;
-	}
-	if (video.readyState < 2) {
-		autoSnapStatusEl.textContent = 'No video yet -- pick a source first.';
-		return;
-	}
-
-	autoSnapStatusEl.textContent = 'Snapping...';
-
-	// Let the status paint before the (sub-second, but synchronous) search blocks the page.
-	setTimeout(() => {
-		const { regions, health } = snapAllRegions(
-			grabVideoFrame(),
-			calibration.regions
-		);
-		applyCalibration({ ...calibration, regions });
-		autoSnapStatusEl.textContent = describeSnapHealth(health);
-	}, 20);
-}
-
-document.getElementById('auto-snap').addEventListener('click', runAutoSnap);
 
 async function populateDevices() {
 	const devices = await getConnectedDevices('videoinput');
@@ -586,42 +421,6 @@ function renderResult(result) {
 }
 
 // Panel-field diagnostics -- see producer.js's own identical setup for the full reasoning.
-function formatFieldDebug(name, debug) {
-	if (!debug) return '';
-
-	const formatEntry = ({ value, distance, bestGuess }) =>
-		value !== null
-			? `${value} (d=${distance})`
-			: `<span class="miss">? guess=${bestGuess ?? '-'} d=${distance ?? '-'}</span>`;
-
-	return name === 'speed'
-		? formatEntry(debug)
-		: debug.map(formatEntry).join('  ');
-}
-
-function updatePanelDebug() {
-	const panelDebug = ocr.getLastPanelDebug();
-
-	PANEL_FIELD_NAMES.forEach(name => {
-		regionDebugEls[name].innerHTML = formatFieldDebug(name, panelDebug?.[name]);
-	});
-}
-
-// Live per-region badge (see calibrationSnap.js's liveRegionHealth()).
-function updateRegionHealth(result) {
-	const health = liveRegionHealth(result, ocr.getLastPanelDebug());
-	Object.entries(health).forEach(([name, state]) => {
-		const [cls, text] =
-			state === true
-				? ['health-ok', '✓']
-				: state === false
-					? ['health-bad', '✗']
-					: ['health-unknown', '–'];
-		regionHealthEls[name].className = `region-health ${cls}`;
-		regionHealthEls[name].textContent = text;
-	});
-}
-
 function loop() {
 	requestAnimationFrame(loop);
 
@@ -641,10 +440,7 @@ function loop() {
 	);
 
 	const result = ocr.processVideoFrame({ video });
-	if (layoutSelect.value !== LAYOUT.VERSUS) {
-		updatePanelDebug();
-		updateRegionHealth(result);
-	}
+	regionUI.updateLive(result);
 	if (result) renderResult(result);
 }
 requestAnimationFrame(loop);

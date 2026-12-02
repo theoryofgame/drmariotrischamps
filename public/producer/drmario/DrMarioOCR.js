@@ -6,10 +6,9 @@
 // for TetrisOCR's per-task packing canvas -- one canvas, normalized to REFERENCE_SIZE, is
 // sampled directly by the same pure functions the offline tests use.
 //
-// Calibration: versus mode (unchanged, deferred -- see CLAUDE.md) still uses a single
-// axis-aligned crop rectangle (source video pixels -> the 256x224 reference frame). Single-player
-// instead captures each of CALIBRATION_REGIONS independently -- see constants.js's own comment
-// for why (ported from the existing Tetris OCR's own per-task-canvas model after a real remote/
+// Calibration: both layouts capture each of their own calibration regions independently
+// (single-player: CALIBRATION_REGIONS; versus: CALIBRATION_REGIONS_VERSUS) -- see constants.js's
+// own comment for why (ported from the existing Tetris OCR's own per-task-canvas model after a real remote/
 // Twitch-relayed capture showed a single shared transform can't represent a non-uniformly cropped
 // source). The whole-screen rect is still captured too, even in single-player: isTitleScreen()
 // needs a genuine whole-screen anchor (no bottle exists on the title screen to be field-relative
@@ -20,23 +19,36 @@ import {
 	REFERENCE_SIZE,
 	LAYOUT,
 	CONFIGS,
-	REFERENCE_LOCATIONS_VERSUS,
-	VERSUS,
 	CALIBRATION_REGIONS,
+	CALIBRATION_REGIONS_VERSUS,
+	ALL_CALIBRATION_REGIONS,
+	calibrationRegionsFor,
 } from './constants.js';
 import { scanBoard, identifyNextPill } from './BoardOCR.js';
-import {
-	readNumberDebug,
-	readSpeedDebug,
-	digitsToValue,
-	readNumber,
-	readSpeed,
-} from './PanelOCR.js';
-import { readCrowns } from './CrownOCR.js';
+import { readNumberDebug, readSpeedDebug, digitsToValue } from './PanelOCR.js';
+import { readCrowns, crownGridAlignment } from './CrownOCR.js';
 import { readResult } from './ResultOCR.js';
 import { hasBottle, isTitleScreen } from './ScreenOCR.js';
 
-const REGION_NAMES = Object.keys(CALIBRATION_REGIONS);
+const REGION_NAMES = Object.keys(ALL_CALIBRATION_REGIONS);
+
+// A bottle's frame shape when there's no bottle to read (see #scanBottle()).
+const NO_BOTTLE = {
+	hasBottle: false,
+	result: null,
+	board: null,
+	nextPill: null,
+	level: null,
+	virus: null,
+	speed: null,
+};
+
+// Every crown cell empty -- versus's crowns shape while that region isn't calibrated yet, so a
+// view reading data.crowns.playerX.wins never meets a null.
+const NO_CROWNS = {
+	player1: { cells: [false, false, false], wins: 0 },
+	player2: { cells: [false, false, false], wins: 0 },
+};
 
 export class DrMarioOCR extends EventTarget {
 	constructor(config) {
@@ -52,13 +64,13 @@ export class DrMarioOCR extends EventTarget {
 		});
 		this.reference_ctx.imageSmoothingEnabled = false; // preserve crisp NES pixel edges when scaling
 
-		// One small canvas per independently-calibrated single-player region (see constants.js's
-		// CALIBRATION_REGIONS) -- created once, redrawn every frame, exposed via getRegionCanvas()
+		// One small canvas per independently-calibrated region, both layouts' (see constants.js's
+		// CALIBRATION_REGIONS/CALIBRATION_REGIONS_VERSUS) -- created once, redrawn every frame, exposed via getRegionCanvas()
 		// the same way getReferenceCanvas() already exposes the whole-screen one.
 		this.region_canvases = {};
 		this.region_ctxs = {};
 		REGION_NAMES.forEach(name => {
-			const { size } = CALIBRATION_REGIONS[name];
+			const { size } = ALL_CALIBRATION_REGIONS[name];
 			const canvas = document.createElement('canvas');
 			canvas.width = size.w;
 			canvas.height = size.h;
@@ -71,8 +83,9 @@ export class DrMarioOCR extends EventTarget {
 			this.region_ctxs[name] = ctx;
 		});
 
-		// Single-player only -- the last frame's panel-field diagnostics (readNumberDebug()/
-		// readSpeedDebug() results for top/score/level/virus/speed), exposed via
+		// The last frame's panel-field diagnostics (readNumberDebug()/readSpeedDebug() results, one
+		// per digits/speed region of the current layout -- plus, in versus, `crowns`: the crown
+		// grid frame's CrownOCR.crownGridAlignment() score), exposed via
 		// getLastPanelDebug() for the calibration UI. Not part of the broadcast frame itself
 		// (result only carries the plain values) since this is only ever useful locally, while
 		// setting up -- see getLastPanelDebug()'s own comment.
@@ -94,9 +107,10 @@ export class DrMarioOCR extends EventTarget {
 
 	// { screen, regions }. screen: { x, y, w, h } in source video pixel coordinates, the whole NES
 	// 256x224 screen -- used by both layouts for isTitleScreen() (no bottle exists on the title
-	// screen to be field-relative to) and by single-player as the "quick seed" source (see
-	// producer.js) and what getReferenceCanvas() shows. regions: single-player only, one
-	// { x, y, w, h } per CALIBRATION_REGIONS key, in source video pixel coordinates, each
+	// screen to be field-relative to), as the "quick seed" source (see producer.js) and what
+	// getReferenceCanvas() shows. regions: one { x, y, w, h } per calibration region of either
+	// layout (CALIBRATION_REGIONS and CALIBRATION_REGIONS_VERSUS keys, which never collide, so
+	// both layouts' tuning is kept side by side), in source video pixel coordinates, each
 	// independently capturing just that region instead of being read as a fixed offset within the
 	// whole-screen capture -- see constants.js's own comment for why. null (the whole object, or
 	// an individual region) means "not calibrated yet" -- processVideoFrame() is then a no-op for
@@ -111,16 +125,17 @@ export class DrMarioOCR extends EventTarget {
 		return this.reference_canvas;
 	}
 
-	// Single-player only -- exposes one independently-calibrated region's own captured canvas, for
+	// Exposes one independently-calibrated region's own captured canvas, for
 	// the same reason getReferenceCanvas() exposes the whole-screen one: so the calibration UI can
 	// show exactly what a region is capturing without recomputing the crop itself.
 	getRegionCanvas(name) {
 		return this.region_canvases[name];
 	}
 
-	// Single-player only -- { top, score, level, virus, speed }, each a readNumberDebug()/
-	// readSpeedDebug() result (top/score/level/virus: an array, one entry per digit; speed: a
-	// single { value, distance, bestGuess }) from the most recent frame, for a calibration UI to
+	// Keyed by the current layout's digits/speed region names (single-player: top/score/level/
+	// virus/speed; versus: level_1p/.../virus_2p), each a readNumberDebug()/readSpeedDebug() result
+	// (digits: an array, one entry per digit; speed: a single { value, distance, bestGuess }) from
+	// the most recent frame -- plus, in versus, `crowns` (see the constructor), for a calibration UI to
 	// show *why* a field isn't reading (which digit, how close the nearest template actually
 	// was) instead of just that it isn't -- see producer.js. null until the first frame with every
 	// region calibrated has been processed.
@@ -171,7 +186,7 @@ export class DrMarioOCR extends EventTarget {
 
 		const result =
 			this.layout === LAYOUT.VERSUS
-				? this.#scanVersus(image, titleScreen)
+				? this.#scanVersus(source, titleScreen)
 				: this.#scanSinglePlayer(source, titleScreen);
 
 		this.dispatchEvent(new CustomEvent('frame', { detail: result }));
@@ -185,38 +200,25 @@ export class DrMarioOCR extends EventTarget {
 	// reads as an empty board; ResultOCR's default reads as an ordinary in-progress round).
 	// Checking first avoids both the wasted work and the bad data.
 	#scanBottle(image, field) {
-		if (!hasBottle(image, field)) {
-			return {
-				hasBottle: false,
-				result: null,
-				board: null,
-				nextPill: null,
-				level: null,
-				virus: null,
-				speed: null,
-			};
-		}
+		if (!hasBottle(image, field)) return { ...NO_BOTTLE };
 
 		return { hasBottle: true, result: readResult(image, field) };
 	}
 
-	// Captures every CALIBRATION_REGIONS entry independently from the raw source (see
-	// constants.js's own comment on why -- a single shared whole-screen capture can't represent a
-	// non-uniformly cropped source). Returns null for any region not yet calibrated.
+	// Captures each of the current layout's calibration regions independently from the raw source
+	// (see constants.js's own comment on why -- a single shared whole-screen capture can't represent
+	// a non-uniformly cropped source). Returns null for any region not yet calibrated.
 	#captureRegions(source) {
 		const images = {};
 
-		REGION_NAMES.forEach(name => {
-			const rect = this.calibration.regions?.[name];
-			images[name] = rect
-				? this.#drawAndSample(
-						source,
-						rect,
-						this.region_ctxs[name],
-						CALIBRATION_REGIONS[name].size
-					)
-				: null;
-		});
+		Object.entries(calibrationRegionsFor(this.layout)).forEach(
+			([name, { size }]) => {
+				const rect = this.calibration.regions?.[name];
+				images[name] = rect
+					? this.#drawAndSample(source, rect, this.region_ctxs[name], size)
+					: null;
+			}
+		);
 
 		return images;
 	}
@@ -226,7 +228,7 @@ export class DrMarioOCR extends EventTarget {
 
 		// Not fully calibrated yet -- same "no-op" shape a producer with no capture region
 		// configured already gets, just per-field instead of all-or-nothing.
-		if (REGION_NAMES.some(name => !regions[name])) {
+		if (Object.values(regions).some(image => !image)) {
 			this.last_panel_debug = null;
 
 			return {
@@ -306,50 +308,63 @@ export class DrMarioOCR extends EventTarget {
 		};
 	}
 
-	#scanVersusBottle(image, field, nextPillPosition, loc, titleScreen) {
-		const bottle = this.#scanBottle(image, field);
+	#scanVersusBottle(regions, panelDebug, player, titleScreen) {
+		const fieldImage = regions[`field_${player}`];
+		const fieldLocal = CALIBRATION_REGIONS_VERSUS[`field_${player}`].local;
+		const bottle = this.#scanBottle(fieldImage, fieldLocal);
 
 		if (!bottle.hasBottle) return { ...bottle, isTitleScreen: titleScreen };
 
 		return {
 			...bottle,
 			isTitleScreen: titleScreen,
-			board: scanBoard(image, { field }),
-			nextPill: identifyNextPill(image, { position: nextPillPosition }),
-			level: readNumber(image, loc.level),
-			speed: readSpeed(image, loc.speed),
-			virus: readNumber(image, loc.virus),
+			board: scanBoard(fieldImage, { field: fieldLocal }),
+			nextPill: identifyNextPill(regions[`next_pill_${player}`], {
+				position: CALIBRATION_REGIONS_VERSUS[`next_pill_${player}`].local,
+			}),
+			level: digitsToValue(panelDebug[`level_${player}`]),
+			speed: panelDebug[`speed_${player}`].value,
+			virus: digitsToValue(panelDebug[`virus_${player}`]),
 		};
 	}
 
-	#scanVersus(image, titleScreen) {
-		const loc = REFERENCE_LOCATIONS_VERSUS;
+	// Same per-region model as #scanSinglePlayer(), and the same frame shape versus always had:
+	// one per-bottle object per player plus the shared crowns.
+	#scanVersus(source, titleScreen) {
+		const regions = this.#captureRegions(source);
+
+		if (Object.values(regions).some(image => !image)) {
+			this.last_panel_debug = null;
+			const noBottle = { ...NO_BOTTLE, isTitleScreen: titleScreen };
+
+			return {
+				layout: LAYOUT.VERSUS,
+				player1: noBottle,
+				player2: { ...noBottle },
+				crowns: NO_CROWNS,
+			};
+		}
+
+		// As in single-player: panel diagnostics regardless of hasBottle, for the calibration UI.
+		const panelDebug = {};
+		Object.entries(CALIBRATION_REGIONS_VERSUS).forEach(
+			([name, { kind, local }]) => {
+				if (kind === 'digits') {
+					panelDebug[name] = readNumberDebug(regions[name], local);
+				} else if (kind === 'speed') {
+					panelDebug[name] = readSpeedDebug(regions[name], local);
+				}
+			}
+		);
+		const crownsLocal = CALIBRATION_REGIONS_VERSUS.crowns.local;
+		panelDebug.crowns = crownGridAlignment(regions.crowns, crownsLocal);
+		this.last_panel_debug = panelDebug;
 
 		return {
 			layout: LAYOUT.VERSUS,
-			player1: this.#scanVersusBottle(
-				image,
-				VERSUS.BOTTLE_1P,
-				VERSUS.NEXT_PILL_1P,
-				{
-					level: loc.level_1p,
-					speed: loc.speed_1p,
-					virus: loc.virus_1p,
-				},
-				titleScreen
-			),
-			player2: this.#scanVersusBottle(
-				image,
-				VERSUS.BOTTLE_2P,
-				VERSUS.NEXT_PILL_2P,
-				{
-					level: loc.level_2p,
-					speed: loc.speed_2p,
-					virus: loc.virus_2p,
-				},
-				titleScreen
-			),
-			crowns: readCrowns(image),
+			player1: this.#scanVersusBottle(regions, panelDebug, '1p', titleScreen),
+			player2: this.#scanVersusBottle(regions, panelDebug, '2p', titleScreen),
+			crowns: readCrowns(regions.crowns, { origin: crownsLocal }),
 		};
 	}
 }

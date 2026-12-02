@@ -4,6 +4,7 @@ import {
 	calibrationFromBottleRect,
 	bottleRectFromCalibration,
 	deriveAllRegionsFromScreen,
+	withAllRegions,
 } from '../public/producer/drmario/calibrationMath.js';
 import {
 	FIELD,
@@ -12,6 +13,7 @@ import {
 	LAYOUT,
 	REFERENCE_SIZE,
 	CALIBRATION_REGIONS,
+	CALIBRATION_REGIONS_VERSUS,
 	CELL_SIZE,
 } from '../public/producer/drmario/constants.js';
 
@@ -131,6 +133,66 @@ describe('deriveAllRegionsFromScreen', () => {
 		expect(regions.field.y).toBeCloseTo(20 + (FIELD.y - FIELD_MARGIN) * 2);
 		expect(regions.field.w).toBeCloseTo((FIELD.w + FIELD_MARGIN * 2) * 2);
 		expect(regions.field.h).toBeCloseTo((FIELD.h + FIELD_MARGIN * 2) * 2);
+	});
+});
+
+describe('deriveAllRegionsFromScreen (versus)', () => {
+	it("derives versus's own regions, at their refPoint/size for an identity screen rect", () => {
+		const regions = deriveAllRegionsFromScreen(
+			{ x: 0, y: 0, w: REFERENCE_SIZE.w, h: REFERENCE_SIZE.h },
+			LAYOUT.VERSUS
+		);
+
+		expect(Object.keys(regions).sort()).toEqual(
+			Object.keys(CALIBRATION_REGIONS_VERSUS).sort()
+		);
+		Object.entries(CALIBRATION_REGIONS_VERSUS).forEach(
+			([name, { refPoint, size }]) => {
+				expect(regions[name]).toEqual({ ...refPoint, ...size });
+			}
+		);
+	});
+
+	it("puts each versus bottle's interior at its VERSUS position, inside the margin", () => {
+		for (const [name, bottle] of [
+			['field_1p', VERSUS.BOTTLE_1P],
+			['field_2p', VERSUS.BOTTLE_2P],
+		]) {
+			const { refPoint, local } = CALIBRATION_REGIONS_VERSUS[name];
+			expect({
+				x: refPoint.x + local.x,
+				y: refPoint.y + local.y,
+				w: local.w,
+				h: local.h,
+			}).toEqual(bottle);
+		}
+	});
+});
+
+describe('withAllRegions', () => {
+	const screen = { x: 10, y: 20, w: 512, h: 448 };
+
+	it('seeds a calibration saved before versus had regions, keeping existing regions', () => {
+		const tuned = { x: 1, y: 2, w: 3, h: 4 };
+		const migrated = withAllRegions({
+			screen,
+			regions: { ...deriveAllRegionsFromScreen(screen), level: tuned },
+		});
+
+		expect(migrated.regions.level).toEqual(tuned);
+		expect(migrated.regions.field_2p).toEqual(
+			deriveAllRegionsFromScreen(screen, LAYOUT.VERSUS).field_2p
+		);
+		expect(Object.keys(migrated.regions).sort()).toEqual(
+			[
+				...Object.keys(CALIBRATION_REGIONS),
+				...Object.keys(CALIBRATION_REGIONS_VERSUS),
+			].sort()
+		);
+	});
+
+	it('leaves an uncalibrated value alone', () => {
+		expect(withAllRegions(null)).toBe(null);
 	});
 });
 

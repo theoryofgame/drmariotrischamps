@@ -1,8 +1,9 @@
-// Calibration auto-snap (single-player): given one full-resolution video frame of live gameplay
-// and a rough starting calibration (the "quick seed" from one click -- see calibrationMath.js's
-// deriveAllRegionsFromScreen()), searches each CALIBRATION_REGIONS rect independently for the
-// position (and, for the bottle, size) where that region actually reads best, and reports which
-// regions ended up reading cleanly.
+// Calibration auto-snap: given one full-resolution video frame of live gameplay and a rough
+// starting calibration for one layout's regions (the "quick seed" from one click -- see
+// calibrationMath.js's deriveAllRegionsFromScreen()), searches each region's rect independently
+// for the position and size where that region actually reads best, and reports which regions
+// ended up reading cleanly. Works on either layout's regions (constants.js's CALIBRATION_REGIONS
+// or CALIBRATION_REGIONS_VERSUS): every region is scored by its `kind`, not its name.
 //
 // Why: hand-tuning seven regions' X/Y/W/H is where operators give up (it happened during a real
 // onboarding), and the robustness harness (tests/helpers/drMarioDegrade.js) showed most readers
@@ -14,7 +15,8 @@
 // How each region is scored is just "how well do the real readers read it": the bottle via its
 // wall stripes (ScreenOCR.wallAlignmentScore(), which pins x/y/width/height), digit fields via
 // summed template distance (PanelOCR.readNumberDebug()), the speed word and next pill via their
-// own template distances. The search is coarse-to-fine, and at each stage picks the *middle* of
+// own template distances, versus's crown grid by its always-visible frame
+// (CrownOCR.crownGridAlignment()). The search is coarse-to-fine, and at each stage picks the *middle* of
 // the best-scoring plateau rather than whichever near-best candidate happens to come first --
 // template matching tolerates a pixel or so of slop, so good scores come in plateaus, and the
 // plateau's center leaves the most margin for frame-to-frame jitter in the live capture. See
@@ -25,10 +27,17 @@
 // getImageData() of the whole video frame -- see producer.js) and resampleNearest() reproduces
 // DrMarioOCR.js's smoothing-disabled drawImage() crop in JS.
 
-import { CALIBRATION_REGIONS, COLS, ROWS } from './constants.js';
+import {
+	ALL_CALIBRATION_REGIONS,
+	COLS,
+	ROWS,
+	LAYOUT,
+	calibrationRegionsFor,
+} from './constants.js';
 import { identifyCell, identifyNextPill } from './BoardOCR.js';
 import { readNumberDebug, readSpeedDebug, digitsToValue } from './PanelOCR.js';
 import { hasBottle, wallAlignmentScore } from './ScreenOCR.js';
+import { crownGridAlignment, crownCellDistances } from './CrownOCR.js';
 
 // Crops `rect` (video pixels, fractional allowed) out of `video` and scales it to outW x outH by
 // nearest neighbor: each output pixel takes the one source pixel under its center -- the same
@@ -65,7 +74,7 @@ export function resampleNearest(video, rect, outW, outH) {
 }
 
 export function captureRegion(video, name, rect) {
-	const { size } = CALIBRATION_REGIONS[name];
+	const { size } = ALL_CALIBRATION_REGIONS[name];
 	return resampleNearest(video, rect, size.w, size.h);
 }
 
@@ -113,12 +122,48 @@ function countEdgeUnknownCells(image, field) {
 	return count;
 }
 
-// Lower is better, per region.
-function scoreRegionImage(name, image) {
-	const { local } = CALIBRATION_REGIONS[name];
+// Crown-grid frame correlation (-1..1) at or above which the crowns region counts as aligned.
+// Measured: 0.84-0.95 at the true position on every versus fixture (clean, composite-degraded,
+// and blurred 0.75 NES px, including one with all three of a player's crowns filled); at most
+// 0.35 anywhere near it on every non-versus fixture.
+const CROWN_ALIGNMENT_HEALTHY = 0.7;
 
-	switch (name) {
+// Scales the crown correlation up to the same rough magnitude as the other kinds' scores, so
+// bestOnGrid()'s absolute tie tolerance means about the same thing for it.
+const CROWN_SCORE_SCALE = 1000;
+
+// Per unit of crown-template distance, for each cell that has a crown in it. The frame
+// correlation alone was measured preferring the grid's left edge ~0.5px off when a crown was
+// present (the bright crown sits where the empty-grid model expects black, skewing the
+// correlation by ~7 points) -- enough for that crown to stop reading. A crown's own template
+// distance pins the alignment the crowns actually need; an empty grid adds nothing. Only past the
+// coarse stage, and capped per cell: far off, frame lines spill into every cell and read as
+// "content" with large distances, which swamped the frame correlation and was measured landing
+// the grid 5px off.
+const CROWN_DISTANCE_WEIGHT = 10;
+const CROWN_DISTANCE_CAP = 6;
+
+function crownScore(image, local, coarse) {
+	const frame = -CROWN_SCORE_SCALE * crownGridAlignment(image, local);
+	if (coarse) return frame;
+
+	const crownDistance = crownCellDistances(image, local).reduce(
+		(sum, d) => sum + Math.min(d ?? 0, CROWN_DISTANCE_CAP),
+		0
+	);
+	return frame + CROWN_DISTANCE_WEIGHT * crownDistance;
+}
+
+// Lower is better, per region. `coarse` is for the first, widest search stage only: there the
+// bottle is scored on its walls alone, dropping the edge-unknown-cell penalty (which only refines
+// between near-equal wall alignments anyway) -- ~4x cheaper, which is what affords that stage's
+// fine half-pixel grid. The crown grid likewise drops its crown-distance term (see crownScore()).
+function scoreRegionImage(name, image, coarse = false) {
+	const { kind, local } = ALL_CALIBRATION_REGIONS[name];
+
+	switch (kind) {
 		case 'field':
+			if (coarse) return -wallAlignmentScore(image, local);
 			return (
 				-wallAlignmentScore(image, local) +
 				EDGE_UNKNOWN_CELL_PENALTY * countEdgeUnknownCells(image, local)
@@ -131,13 +176,15 @@ function scoreRegionImage(name, image) {
 			const { distance } = readSpeedDebug(image, local);
 			return distance ?? BLANK_PENALTY;
 		}
+		case 'crowns':
+			return crownScore(image, local, coarse);
 		default:
 			return digitsDistance(readNumberDebug(image, local));
 	}
 }
 
-export function scoreRegion(video, name, rect) {
-	return scoreRegionImage(name, captureRegion(video, name, rect));
+export function scoreRegion(video, name, rect, coarse = false) {
+	return scoreRegionImage(name, captureRegion(video, name, rect), coarse);
 }
 
 // Whether a region, captured at `rect`, reads the way a correctly calibrated one does. Feeds the
@@ -146,9 +193,9 @@ export function scoreRegion(video, name, rect) {
 // is, and it still doesn't read).
 export function regionHealth(video, name, rect) {
 	const image = captureRegion(video, name, rect);
-	const { local } = CALIBRATION_REGIONS[name];
+	const { kind, local } = ALL_CALIBRATION_REGIONS[name];
 
-	switch (name) {
+	switch (kind) {
 		case 'field':
 			return hasBottle(image, local);
 		case 'next_pill': {
@@ -157,6 +204,8 @@ export function regionHealth(video, name, rect) {
 		}
 		case 'speed':
 			return readSpeedDebug(image, local).value !== null;
+		case 'crowns':
+			return crownGridAlignment(image, local) >= CROWN_ALIGNMENT_HEALTHY;
 		default:
 			return digitsToValue(readNumberDebug(image, local)) !== null;
 	}
@@ -175,9 +224,9 @@ const TIE_RELATIVE = 0.002;
 
 // Evaluates `makeRect(a, b)` over every (a, b) in as x bs, and returns the near-best candidate
 // deepest inside its plateau (3x3 neighborhood average breaks ties).
-function bestOnGrid(video, name, as, bs, makeRect) {
+function bestOnGrid(video, name, as, bs, makeRect, coarse = false) {
 	const scores = as.map(a =>
-		bs.map(b => scoreRegion(video, name, makeRect(a, b)))
+		bs.map(b => scoreRegion(video, name, makeRect(a, b), coarse))
 	);
 
 	let minRaw = Infinity;
@@ -239,7 +288,7 @@ function steps(range, step) {
 
 // Position search, in reference pixels relative to `rect`.
 function searchPosition(video, name, rect, range, step) {
-	const { size } = CALIBRATION_REGIONS[name];
+	const { size } = ALL_CALIBRATION_REGIONS[name];
 	const ux = rect.w / size.w;
 	const uy = rect.h / size.h;
 	const offsets = steps(range, step);
@@ -263,21 +312,37 @@ function searchPosition(video, name, rect, range, step) {
 // 7th digit by 0.66px, enough to fail it -- but height only for the bottle; the panel regions are
 // 7px tall, where a percent is a fraction of a pixel. With lockSize the edges move together
 // (pure position), on a 1-D grid.
-function searchEdges(video, name, rect, axis, range, step, lockSize = false) {
-	const { size } = CALIBRATION_REGIONS[name];
+function searchEdges(
+	video,
+	name,
+	rect,
+	axis,
+	range,
+	step,
+	lockSize = false,
+	coarse = false
+) {
+	const { size } = ALL_CALIBRATION_REGIONS[name];
 	const [pos, len, refLen] =
 		axis === 'x' ? ['x', 'w', size.w] : ['y', 'h', size.h];
 	const unit = rect[len] / refLen;
 	const offsets = steps(range, step);
 
-	return bestOnGrid(video, name, offsets, lockSize ? [0] : offsets, (a, b) => {
-		const end = lockSize ? a : b;
-		return {
-			...rect,
-			[pos]: rect[pos] + a * unit,
-			[len]: rect[len] + (end - a) * unit,
-		};
-	}).rect;
+	return bestOnGrid(
+		video,
+		name,
+		offsets,
+		lockSize ? [0] : offsets,
+		(a, b) => {
+			const end = lockSize ? a : b;
+			return {
+				...rect,
+				[pos]: rect[pos] + a * unit,
+				[len]: rect[len] + (end - a) * unit,
+			};
+		},
+		coarse
+	).rect;
 }
 
 // How far (in reference pixels) the coarse search reaches from the seed. Covers a hand-clicked
@@ -286,10 +351,27 @@ function searchEdges(video, name, rect, axis, range, step, lockSize = false) {
 // SCORE, LEVEL vs SPEED vs VIRUS) -- far enough and a region could lock onto its neighbor.
 export const SNAP_SEARCH_RANGE = 10;
 
-export function snapRegion(video, name, seedRect) {
-	const lockHeight = name !== 'field';
+// Height is only searched for the tall regions (bottles, the crown grid): the panels and next
+// pill are 7px tall, where a percent of scale error is a fraction of a pixel.
+const SIZED_KINDS = ['field', 'crowns'];
 
-	let rect = searchPosition(video, name, seedRect, SNAP_SEARCH_RANGE, 1);
+export function snapRegion(video, name, seedRect) {
+	const sized = SIZED_KINDS.includes(ALL_CALIBRATION_REGIONS[name].kind);
+	const lockHeight = !sized;
+
+	// Coarse stage. The tall regions search each edge independently from the start: a bottle's
+	// score is all-or-nothing per wall, so with the seed's width off by a pixel (a 1% seed scale
+	// error, at the far side of the screen, versus's 2P bottle) no *position* lines both walls up
+	// and a position-only search has nothing to climb -- measured landing 15px off. The small
+	// regions search position only, but at half-pixel steps: a 7px-tall digit row sampled half a
+	// pixel off at every grid point (whole-pixel steps from a fractional seed) was measured scoring
+	// worse than a false match on the LEVEL label beside it -- and the bottles need half-pixel
+	// steps too (their walls are 1px stripes; a seed half a pixel off read none of them at any
+	// whole-pixel step, measured on versus's 1P bottle). Affordable with the bottle's cheaper
+	// coarse score (see scoreRegionImage()): ~0.06ms per bottle evaluation, ~0.02ms per digit row.
+	let rect = sized
+		? edgePass(video, name, seedRect, SNAP_SEARCH_RANGE, 0.5, false, true)
+		: searchPosition(video, name, seedRect, SNAP_SEARCH_RANGE, 0.5);
 
 	// The coarse edge pass repeats until it settles: a seed whose size is off by more than its
 	// range (a bottle-anchored click a couple of pixels off at each corner extrapolates to the
@@ -307,9 +389,9 @@ export function snapRegion(video, name, seedRect) {
 
 const EDGE_PASS_LIMIT = 4;
 
-function edgePass(video, name, rect, range, step, lockHeight) {
-	rect = searchEdges(video, name, rect, 'x', range, step);
-	return searchEdges(video, name, rect, 'y', range, step, lockHeight);
+function edgePass(video, name, rect, range, step, lockHeight, coarse = false) {
+	rect = searchEdges(video, name, rect, 'x', range, step, false, coarse);
+	return searchEdges(video, name, rect, 'y', range, step, lockHeight, coarse);
 }
 
 function sameRect(a, b) {
@@ -345,16 +427,32 @@ export function snapAllRegions(video, seedRegions) {
 
 // --- Shared UI helpers (producer.js, harness.js) -------------------------------------------
 
-const SNAP_FAILURE_HINTS = {
-	field: 'bottle not found -- re-seed with a fresh click above',
-	next_pill:
-		'next pill unreadable -- it may have been caught blank mid-throw; try again',
-	top: 'TOP unreadable',
-	score: 'SCORE unreadable',
-	level: 'LEVEL unreadable',
-	virus: 'VIRUS unreadable',
-	speed: 'SPEED unreadable',
-};
+// Human-readable region names for status text: single-player's are its plain names, versus's get
+// their player ('level_2p' -> '2P LEVEL').
+function regionLabel(name) {
+	const match = name.match(/^(.*)_(1p|2p)$/);
+	const [base, player] = match ? [match[1], match[2]] : [name, null];
+	const label =
+		{ field: 'bottle', next_pill: 'next pill', crowns: 'crown grid' }[base] ??
+		base.toUpperCase();
+	return player ? `${player.toUpperCase()} ${label}` : label;
+}
+
+function failureHint(name) {
+	const { kind } = ALL_CALIBRATION_REGIONS[name];
+	const label = regionLabel(name);
+
+	switch (kind) {
+		case 'field':
+			return `${label} not found -- re-seed with a fresh click above`;
+		case 'next_pill':
+			return `${label} unreadable -- it may have been caught blank mid-throw; try again`;
+		case 'crowns':
+			return `${label} not found`;
+		default:
+			return `${label} unreadable`;
+	}
+}
 
 // One-line status for a snapAllRegions() result's `health`, naming what didn't snap and why.
 export function describeSnapHealth(health) {
@@ -366,38 +464,59 @@ export function describeSnapHealth(health) {
 	}
 	if (failed.length) {
 		return `Snapped ${names.length - failed.length}/${names.length}. ${failed
-			.map(name => SNAP_FAILURE_HINTS[name])
+			.map(failureHint)
 			.join('; ')}.`;
 	}
 	return 'All regions snapped and reading.';
 }
 
-// Live per-region health from one single-player DrMarioOCR frame and its panel debug read
+// Live per-region health from one DrMarioOCR frame of `layout` and its panel debug read
 // (DrMarioOCR.getLastPanelDebug()): true reading, false not, null can't tell. The ongoing "is it
 // working" signal after a snap, and the way to tell a calibration problem (one region failing)
-// from a capture problem (everything failing with gameplay clearly on screen). The bottle and
+// from a capture problem (everything failing with gameplay clearly on screen). A bottle and its
 // next pill are null rather than false while there's no bottle on screen at all (paused, menus),
-// since nothing there could read anyway; the panels are read regardless.
-export function liveRegionHealth(result, panelDebug) {
-	const names = Object.keys(CALIBRATION_REGIONS);
+// since nothing there could read anyway; the panels and crown grid are read regardless.
+export function liveRegionHealth(
+	result,
+	panelDebug,
+	layout = LAYOUT.SINGLE_PLAYER
+) {
+	const regions = calibrationRegionsFor(layout);
+	const names = Object.keys(regions);
 	if (!result || !panelDebug) {
 		return Object.fromEntries(names.map(name => [name, null]));
 	}
 
-	const health = {
-		field: result.hasBottle,
-		next_pill: result.hasBottle
-			? result.nextPill?.left.type === 'pill' &&
-				result.nextPill?.right.type === 'pill'
-			: null,
+	const bottleFor = name => {
+		const player = name.match(/_(1p|2p)$/)?.[1];
+		return player ? result[player === '1p' ? 'player1' : 'player2'] : result;
 	};
 
+	const health = {};
+
 	for (const name of names) {
-		if (name in health) continue;
 		const debug = panelDebug[name];
-		health[name] = Array.isArray(debug)
-			? debug.every(digit => digit.value !== null)
-			: debug?.value != null;
+		const bottle = bottleFor(name);
+
+		switch (regions[name].kind) {
+			case 'field':
+				health[name] = bottle.hasBottle;
+				break;
+			case 'next_pill':
+				health[name] = bottle.hasBottle
+					? bottle.nextPill?.left.type === 'pill' &&
+						bottle.nextPill?.right.type === 'pill'
+					: null;
+				break;
+			case 'crowns':
+				health[name] = debug >= CROWN_ALIGNMENT_HEALTHY;
+				break;
+			case 'speed':
+				health[name] = debug?.value != null;
+				break;
+			default:
+				health[name] = debug.every(digit => digit.value !== null);
+		}
 	}
 
 	return health;
