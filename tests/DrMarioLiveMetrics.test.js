@@ -202,6 +202,7 @@ describe('LiveMetrics', () => {
 			const snapshot = stats.getSnapshot();
 			expect(snapshot.garbageWavesSent).toBe(2);
 			expect(snapshot.averageGarbageWaveSize).toBe(3); // (2 + 4) / 2 waves
+			expect(snapshot.saltRows).toBe(12); // 4 + 8
 			expect(snapshot.saltSeconds).toBeCloseTo(3); // 4*0.25 + 8*0.25
 		});
 
@@ -209,6 +210,7 @@ describe('LiveMetrics', () => {
 			const snapshot = stats.getSnapshot();
 			expect(snapshot.garbageWavesSent).toBe(0);
 			expect(snapshot.averageGarbageWaveSize).toBe(0);
+			expect(snapshot.saltRows).toBe(0);
 			expect(snapshot.saltSeconds).toBe(0);
 		});
 	});
@@ -295,6 +297,7 @@ describe('LiveMetrics', () => {
 			const snapshot = stats.getSnapshot();
 			expect(snapshot.colorDroughts).toEqual({ red: 0, blue: 0, yellow: 0 });
 			expect(snapshot.averageGarbageWaveSize).toBe(0);
+			expect(snapshot.saltRows).toBe(0);
 			expect(snapshot.saltSeconds).toBe(0);
 		});
 	});

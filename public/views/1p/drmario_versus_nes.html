@@ -328,9 +328,10 @@
 			function renderGarbageStats(playerKey) {
 				const s = latestSnapshot[playerKey];
 				if (!s) return;
+				// Rows derived from the animated seconds, so both count up together.
 				const salt = saltDisplay[playerKey].current;
 				document.getElementById(`garbage-stats-${playerKey}`).textContent =
-					`Combos: ${s.garbageWavesSent} (${s.garbageWavesSentPerMinute.toFixed(1)}/min) / CUR ${s.averageGarbageWaveSize.toFixed(3)} / SALT ${salt.toFixed(1)}s`;
+					`Combos: ${s.garbageWavesSent} (${s.garbageWavesSentPerMinute.toFixed(1)}/min) / CUR ${s.averageGarbageWaveSize.toFixed(3)} / SALT ${Math.round(salt / SALT_SECONDS_PER_ROW)} (${salt.toFixed(1)}s)`;
 			}
 
 			function tickSalt(playerKey) {

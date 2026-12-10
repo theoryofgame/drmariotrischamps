@@ -368,7 +368,7 @@
 											<div class="freeze-stats" id="freeze-stats-1p">
 												<p>Pieces/min: <span id="freeze-ppm-1p"></span></p>
 												<p>Combos: <span id="freeze-combos-1p"></span></p>
-												<p>SALT: <span id="freeze-salt-1p"></span>s</p>
+												<p>SALT: <span id="freeze-salt-1p"></span></p>
 												<p>CUR: <span id="freeze-cur-1p"></span></p>
 											</div>
 										</div>
@@ -408,7 +408,7 @@
 											<div class="freeze-stats" id="freeze-stats-2p">
 												<p>Pieces/min: <span id="freeze-ppm-2p"></span></p>
 												<p>Combos: <span id="freeze-combos-2p"></span></p>
-												<p>SALT: <span id="freeze-salt-2p"></span>s</p>
+												<p>SALT: <span id="freeze-salt-2p"></span></p>
 												<p>CUR: <span id="freeze-cur-2p"></span></p>
 											</div>
 										</div>
@@ -873,7 +873,7 @@
 					? s.garbageWavesSent
 					: '?';
 				document.getElementById(`freeze-salt-${playerKey}`).textContent = s
-					? s.saltSeconds.toFixed(1)
+					? `${s.saltRows} (${s.saltSeconds.toFixed(1)}s)`
 					: '?';
 				document.getElementById(`freeze-cur-${playerKey}`).textContent = s
 					? s.averageGarbageWaveSize.toFixed(3)

@@ -45,6 +45,7 @@ export default class LiveMetrics extends EventTarget {
 
 	#garbageWavesSent = 0;
 	#garbageCellsSent = 0;
+	#saltRows = 0;
 	#saltSeconds = 0;
 
 	// carryAcrossLevels: single-player only. Dr Mario's own round boundary fires on every level,
@@ -137,10 +138,12 @@ export default class LiveMetrics extends EventTarget {
 	// per-bottle instance, mirrors RoundTracker.js's endRound()/syncRoundStart() split for exactly
 	// the same reason. Feeds garbageWavesSent (a plain running total -- views display this as
 	// "combos", the term the user actually uses for a wave of garbage) plus the derived
-	// per-minute rate, average wave size, and SALT.
+	// per-minute rate, average wave size, and SALT (saltRows, and saltSeconds at
+	// SALT_SECONDS_PER_ROW each).
 	recordGarbageSent({ cellCount, maxRestRows }) {
 		this.#garbageWavesSent++;
 		this.#garbageCellsSent += cellCount;
+		this.#saltRows += maxRestRows;
 		this.#saltSeconds += maxRestRows * SALT_SECONDS_PER_ROW;
 
 		this.#emitUpdate();
@@ -160,6 +163,7 @@ export default class LiveMetrics extends EventTarget {
 		this.#resetLevelStats();
 		this.#garbageWavesSent = 0;
 		this.#garbageCellsSent = 0;
+		this.#saltRows = 0;
 		this.#saltSeconds = 0;
 
 		this.#emitUpdate();
@@ -202,6 +206,8 @@ export default class LiveMetrics extends EventTarget {
 				this.#garbageWavesSent > 0
 					? this.#garbageCellsSent / this.#garbageWavesSent
 					: 0,
+			// SALT as total rows fallen (the farthest-falling cell of each wave) and as time.
+			saltRows: this.#saltRows,
 			saltSeconds: this.#saltSeconds,
 		};
 	}
