@@ -11,8 +11,8 @@
 //
 // Several pixel-art upscalers were tried first and compared side by side: Scale2x, MMPX and xBR
 // (the last suggested by NTC's original author as one of the "HQX family"). The user preferred
-// sharp bilinear over all of them, so they were removed; see the git history for those
-// implementations if one is ever wanted back.
+// sharp bilinear over all of them, so they were dropped before ever being committed -- there's
+// no copy in the git history; bringing one back means reimplementing it.
 
 export function pixelCopy(grid, factor) {
 	return grid.flatMap(row => {
