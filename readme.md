@@ -1,232 +1,124 @@
-# NESTrisChamps
+# DrMarioTrisChamps
 
-NESTrisChamps is a browser-based game capture and rendering system for NES classic Tetris.
+DrMarioTrisChamps is a browser-based capture, broadcast and rendering system for **NES Dr. Mario**, built as a fork of [NESTrisChamps](https://github.com/nestrischamps/nestrischamps).
 
-It is available online under the domain [`nestrischamps.io`](https://nestrischamps.herokuapp.com)
+A capture page reads the game straight off your video feed: the bottle, the next pill, the score panel and round results. It streams that game state to a server, which rebroadcasts it to one or more layouts. Each layout is a 1280x720 HTML page you drop into [OBS](https://obsproject.com/) as a [Browser Source](https://obsproject.com/wiki/Sources-Guide#browsersource). Because the layouts receive game *data* rather than video, they can redraw the bottles from scratch with the real NES sprite art and compute live stats on top.
 
-NESTrisChamps is composed of 3 main parts:
-* A browser based capture system
-	* Supports both capture devices and screen capture
-	* Supports 2 roms: Classic Tetris, and [Das Trainer](https://www.romhacking.net/hacks/3761/)
-* A server to which captured game data is sent, and which rebroadcasts data
-* A system of renderers to redraw game play from scratch
-	* Crisp, pixel-perfect rendering
-	* Many stats computed in real time
-		* For reviewing one's own game footage after the fact
-		* For audience to understand more about the game in real time
-		* For match commentators to make better commentary in real time
+Everything NESTrisChamps does for Tetris still works in this fork; see [Tetris](#tetris) below.
 
+## Standing on the shoulders of giants
 
-Basically, when we have Tetris game data (as opposed to images), the tetris game can be re-rendered with custom layouts, and various statistics can be computed. When multiple player data are used, a competition UI can be built with score differential and other comparative stats.
+> "If I have seen further, it is by standing on the shoulders of giants." — Isaac Newton
 
-NEsTrisChamps provides many rendering layouts implemented in HTML+CSS+JavaScript at 720p resolution. This allows the templates to be dropped easily in [OBS](https://obsproject.com/) or [StreamLabs OBS](https://streamlabs.com/) as a [Browser Sources](https://obsproject.com/wiki/Sources-Guide#browsersource), and then adding player video stream or other sources like Twitch Chat on top of it.
+This project would not exist without [NESTrisChamps](https://github.com/nestrischamps/nestrischamps) by [Timothée Groleau](https://github.com/timotheeg) and its contributors. The whole foundation is theirs, reused almost untouched:
 
-To get started, visit the online docs here:
-https://nestrischamps.io/docs
+- the Node/Express server and its WebSocket backbone
+- logins, user secrets and the connection layer
+- the rooms that fan a producer's frames out to views
+- the layout system, where dropping an HTML file into a folder makes it a selectable OBS source
 
+Several of our pieces are modeled directly on theirs: the per-region capture and calibration, the frame-by-frame game tracker, the live stats layer and the match room behind Speed mode. And NESTrisChamps proved the whole idea in the first place: that capturing NES gameplay as data and re-rendering it makes for a much better broadcast.
 
-## Sample Screenshots
+The one thing Dr. Mario needed built from scratch was the OCR. NESTrisChamps reads each Tetris block by its color, but a Dr. Mario virus and a pill can be exactly the same color. So we template-match each 8x8 cell's *shape* instead (every virus animation frame, every pill half, the "pop" ring) and sample pill colors separately. That's the same template-matching idea NESTrisChamps uses for the score digits, extended to the playfield.
 
-### Das Trainer Stats Layout
+Thank you, NESTrisChamps. If you play Tetris, go use the original: [nestrischamps.io](https://nestrischamps.io).
 
-![Full UI](./public/views/1p/das_trainer.jpg)
+## Features
 
-Documentation for sections of that UI is [here](https://github.com/timotheeg/NESTrisStatsUI/blob/master/docs/stats.md)
+### Capture and OCR
 
-1 game demo video [here](https://www.youtube.com/watch?v=OhNsuIUrRD0)
+- **Single-player and versus**: one capture feed covers both bottles in versus.
+- **Reads everything on screen**: the bottle grid, the next pill, TOP/SCORE/LEVEL/VIRUS, LOW/MED/HI speed, STAGE CLEAR / GAME OVER / topout results, and versus round-win crowns. It also recognizes pause, title and menu screens, so they never get misread as gameplay.
+- **Two-click calibration with auto-snap**: click the bottle's two corners, and each screen region (bottle, next pill, each panel field, crowns) snaps into place on its own. This copes with capture setups that crop or add overscan differently at the top and bottom. Each region shows a live preview and a ✓/✗ health badge, and digit fields show why they aren't reading when they don't.
+- **Built for real capture cards**: a robustness harness (`npm run drmario-robustness`) synthesizes blur, noise, washed-out levels, chroma bleed and calibration error, and the test suite pins how every reader holds up.
 
+### Live stats
 
-### CTJC Competition Layout
+- Pills per minute and viruses cleared per minute
+- Color droughts and "rush" streaks (3+ identical pills in a row)
+- The game's real internal fall speed, decoded from the displayed LOW/MED/HI and the pill count
+- Versus: combos (garbage waves sent), combos per minute, CUR and SALT (`120 (30.0s)`: rows of garbage sent, and how long it took to fall)
+- Speed races: per-level splits, time ahead, and "viruses ahead" normalized across different levels
+- Qualifying practice: level and viruses remaining at the 30-minute mark, which is how DrMC Speed qualifying is scored
 
-![Full UI](./public/views/mp/ctjc_pace.jpg)
+### Game modes
 
-Includes score differentials, difference in number of tetrises, tetris rate computation, running tetris rate, and pace.
+- **Versus**: one console, two bottles, first to 3 round wins.
+- **Single-player**: with stats that carry across level clears within a run.
+- **Speed**: DrMC's race format. Two players on separate consoles each clear the same set of levels as fast as they can, best of 3 or 5. An organizer runs the race from an admin page that never appears on stream.
+- **Solo practice**: a fixed level set against the clock, or open-ended qualifying runs, with a small control page so you never have to touch OBS mid-session.
 
-UI "inspired" from, and improving on, [CTJC's layout](https://www.youtube.com/watch?v=ATpW6TQ_H2c).
+### Layouts
 
-1 game demo video [here](https://www.youtube.com/watch?v=0cnpc64fveg)
+All in [`public/views/1p/`](./public/views/1p/):
 
+| Layout | What it is |
+|---|---|
+| `drmario_versus` / `drmario_single` | Plain versus / single-player layouts |
+| `drmario_versus_nes` / `drmario_single_nes` | The same, with bottles redrawn in the real NES sprite art |
+| `drmario_versus_drmc` | A versus broadcast in the style of the Dr. Mario Championships, with round-end freeze-frames and stat recaps |
+| `drmario_speed` | The two-player Speed race broadcast |
+| `drmario_speed_practice` | Solo practice of a fixed level set |
+| `drmario_qualify_practice` | Solo qualifying practice, with sprite-drawn bottle |
+| `drmario_qualify_stats` | Qualifying stats only, to overlay on your real NES capture |
 
-### Invisible Tetris Renderer
-
-![Full UI](./public/views/1p/invisible_tetris.jpg)
-
-Here's a demo of my playing from the renderer itself (it's harder than it looks because rendering runs 2 frame behind)
-* [Game 1](https://www.youtube.com/watch?v=eh2bqVe4wOo)
-* [Game 2](https://www.youtube.com/watch?v=6CLdBgV3DW4)
-
-The 2 semi finals and the final match of CTWC 2019's Invisible Tetris Competition have also been rendered with this renderer for demo, as seen from the links below:
-* [Semi 1 - Joseph vs Kauser](https://www.youtube.com/watch?v=OXluTMkbGG4)
-* [Semi 2 - GreenTea vs Alex](https://www.youtube.com/watch?v=JVHS3EaVAA4)
-* [Final - Kauser vs Alex](https://www.youtube.com/watch?v=5nBTSb1zKjc)
-
-
+Sprite bottles draw at whole multiples of the 8px NES tile, so every pixel stays crisp.
 
 ## Getting started
 
-NESTrisChamps is only tested in Chrome, Chromium, and Firefox. It is unlikely I will support MS Edge unless someone contribute PRs.
+There's no hosted version yet, so you run the server yourself (see [Local setup](#local-setup)). Then:
 
-Read [the documentation](https://nestrischamps.io/docs).
+1. Open the **producer** page, [`http://localhost:5000/producer/drmario/producer.html`](http://localhost:5000/producer/drmario/producer.html). Pick your capture source and layout (single-player or versus), enter your secret, and click the two inside corners of the bottle to calibrate.
+2. Find your secret and layout URLs on the renderers page, [`http://localhost:5000/renderers`](http://localhost:5000/renderers). A Dr. Mario layout's URL is `http://localhost:5000/view/<layout>/<secret>`, for example `/view/drmario_versus_drmc/<secret>`.
+3. In OBS, add a Browser Source with that URL at **1280x720**, with hardware acceleration enabled (under Advanced Settings).
+4. Play. The layout redraws your game live.
 
+Keep the producer in its own window, not a background tab: browsers throttle background tabs, and the capture gets choppy.
 
-### NEStrisChamps online
+Other pages, all under `/producer/drmario/`:
 
-1. In a window load your producer page [https://nestrischamps.io/room/producer](https://nestrischamps.herokuapp.com/room/producer)
-2. Calibrate your input. If you're lucky the autocalibration would have done a good job, and only needs minor fine tuning. You still **must** fine tune to have the capture areas pixel-perfect (refer to [the OCR section](https://nestrischamps.io/docs/#ocr) for details) of the documentation.
-3. Visit your personal renderers page to copy the renderer URL [https://nestrischamps.io/renderers](https://nestrischamps.herokuapp.com/renderers). I recommend using the layout `simple_1p` for a start
-4. Start playing. The renderer should render your game.
+- **`speed_admin.html`**: runs a Speed race. Attach two players by their secrets, set the level set and best-of, call race results. Point the `drmario_speed` view at the *organizer's* secret.
+- **`practice_admin.html`**: sets the level set and resets runs for the practice layouts.
+- **`harness.html`**: a standalone OCR testing page with no server connection. Useful for checking a capture setup.
 
-Note: Both pages **must** be in their own windows. The producer cannot be a in background tab, or chrome would throttle its processing, and your capture would be all choppy.
-
-Read this additional [calibration guide](https://docs.google.com/document/d/1W7g536D6hWxRWWMO667dOY1fOm5HaO3XxskNSq7MA-k/edit) created by [aGameScout](https://www.twitch.tv/agamescout).
-
-
-
-### OBS
-
-Once you have connected your producer and renderer, you are ready to set up OBS or Streamlabs to stream it.
-
-To do that, drop a Browser Source in OBS and use the renderer URL as-is. Make sure the Browser Source dimensions are set to 1280x720.
-
-Also, verify that Browser Source hardware acceleration is set (under Advanced Settings).
-
-![Image of Browser SOurce Hardward Acceleration Setting](./public/docs/obs_browser_source_hardware_acceleration.jpg)
-
-
-
-### Local Setup
-
-Warning: Local setup is for developpers and contributors. If you are a casual user, use [nestrischamps online](https://nestrischamps.io/) instead :)
+## Local setup
 
 [![code style: prettier](https://img.shields.io/badge/code_style-prettier-ff69b4.svg?style=flat-square)](https://github.com/prettier/prettier)
 
-
-#### Install nodejs
-
-Nestrischamps is a [nodejs](https://nodejs.org/en/) server application and UI. It can run on node 12 and above, but use 14+ if you can. Installation instruction for your OS are left for you to figure out.
-
-
-#### Clone the project locally from git:
-```bash
-git clone https://github.com/nestrischamps/nestrischamps.git
-```
-
-#### Install nodejs dependencies
+You need [Node.js](https://nodejs.org/) 24 and a local [Postgres](https://www.postgresql.org/) database.
 
 ```bash
-cd nestrischamps
+git clone https://github.com/theoryofgame/drmariotrischamps.git
+cd drmariotrischamps
 npm install
 ```
 
-#### Set up a postgres local DB
+Set up the database by running [`setup/db.sql`](./setup/db.sql), then any dated migration files in `setup/` in date order.
 
-Install a local [Postgres DB](https://www.postgresql.org/) (instruction on how to do that is left to you. Check documentation for your OS), and set it up by running the [sql setup commands](./setup/db.sql).
-
-#### Set up your environment variables
-
-Create a file `.env` at the root of the project checkout folder. The following environment variables are required:
+Create a `.env` file at the project root:
 
 ```
 DATABASE_URL=postgres://<UNAME>:<PWD>@<HOST>:<PORT>/<DBNAME>
-FF_SAVE_GAME_FRAMES=1
 ```
 
-The variable `DATABASE_URL` should basically contains a [connection URI](https://node-postgres.com/features/connecting#connection-uri), which should match your DB access.
+Every supported environment variable is declared in [`modules/config.js`](./modules/config.js); an unrecognized one stops the server at startup.
 
-The variable `FF_SAVE_GAME_FRAMES=1` ensures that game files will saved locally (in the folder `games`. For replay if you want, of for further game analysis later if you are so enclined. If you do not want to save grame frames, remove the variable `FF_SAVE_GAME_FRAMES`
+Then:
 
-#### Install prettier
-
-Prettier is installed when you install nodejs dependencies. To use prettier to format your code, please follow this [guide](https://prettier.io/docs/en/editors.html) to setup prettier with your code editor.
-
-#### Run the server
-
-Sets environment variable and start the server
 ```bash
-npm run start-linux
+npm start      # run the server on http://localhost:5000
+npm test       # run the Jest suite
+npm run lint   # run ESLint
 ```
 
-#### Access the App
+Local mode has no Twitch/Google/Discord login. Instead, [`http://localhost:5000/auth`](http://localhost:5000/auth) lets you pick a local player from the database and click **GO!** to start a session as them. Pages that need a session send you there automatically.
 
-The app is accessed locally just like the online live version of nestrischamps.
+For how the code is laid out, including a detailed map of the Dr. Mario OCR modules and the reasoning behind them, see [`CLAUDE.md`](./CLAUDE.md).
 
-The only thing the local versiopn des not support is Twitch login.
+## Tetris
 
-So, load the producer URL: [http://localhost:5000/room/producer](http://localhost:5000/room/producer), and click on the button `Login as Player 1` to set your session.
+The original NESTrisChamps Tetris capture, layouts and competition features are all still here, unchanged. For how to use them, see the [NESTrisChamps README](https://github.com/nestrischamps/nestrischamps#readme) and the [NESTrisChamps docs](https://nestrischamps.io/docs).
 
-Next, lLoad the renderer URL: [http://localhost:5000/renderes](http://localhost:5000/renderers), and copy the URL for the layout you want.
+## License
 
-Create a Browser source in OBS from that URL (again, just like in nestrischamps online mode).
-
-You're done! From here on, everything should be connected and working!
-
-
-#### Invite remote friends
-
-If you know how to set up apps on your router (i.e. [port forwarding](https://www.noip.com/support/knowledgebase/general-port-forwarding-guide/), you can invite your friends to play on your local server. Make them access the producer URL, and ask them to login as player 2 rather than player 1.
-
-
-## "Hidden" options
-
-### Start Timer button
-
-If you use the Stencil renderer to qualify for CTM or other online competitions, to start the timer, load your producer URL with an extra Query String argument like this [https://nestrischamps.io/room/producer?timer=1](https://nestrischamps.herokuapp.com/room/producer?timer=1)
-
-![Screenshot of Start Timer Button](./public/docs/start_timer.jpg)
-
-### Don't draw background
-
-Many of the layouts have a black background with drak Yelow pieces drawn on them. If you'd rather have a transparent background, use the query string argument `?bg=0` to disable the background
-
-### Don't use Half Height
-
-Capture devices are presumed to produce interlaced output, which can create incorrect reads. NESTrisChamps by default uses only one line in 2 to remove interlacing deffect. Some capture device have built-in deinterlacer and smoothener which render a slightly blurry output. While this looks great, it's not well suited for the half-height system of NESTrisChamps.
-
-It is possible to disable the half-height behaviour by adding the following query string argument in the producer page `?disable_half_height=1`.
-
-### Enable Frame Buffering
-
-By default, nestrischamps broadcasts frames immediately and renders them as soon as they are received. If network is good and latency is more or less consistent, rendering will look good while being the most real time possible. If latency is not consistent however, this can create a stuttering rendering effect, which may not look very good.
-
-It is possible to enable frame buffering in many of the renderers by adding a query string argument `?buffer_time=X` , where X is the number in milliseconds of buffering one wishes to have. For a simple try out, use `?buffer_time=1000`.
-
-When Frame buffering is active, frames are not rendered as soon as they are received. Instead, there is an initial delay to accumulate frames (in the example above, a 1s delay), and frames are then replayed with the timing interval they were captured at.
-
-Note that, when you share your webcam feed at the same, it means your reaction on webcam will preceed the frames themselves. That may look slightly odd, but it is not a usualy a deal breaker.
-
-### Enable Native webcam capture
-
-So far "native" webcam support (e.g. built-in [webRTC](https://webrtc.org/)) is only built into some of the layouts, so by choosing the layouts, you chose whether there'll be webcam support or not. At the moment, the layouts which support webcam natively are `ctm_video`, `ctm_video2`, `ctm_2matches`, `stencil_ctwc_sing_21`.
-
-Native webcam sharing can also be activated in the layouts `classic` and `das_trainer` with the query string argument `?video=1`.
-
-### Enable Twitch Chat Text To Speech
-
-In the producer window, if you add the query string `?tts=1` you can enable Twitch Chat TTS.
-
-Chatters get assigned a random voice out of the available ones, with no repeats until all voices are exhausted, and then repeat may happen randomly.
-
-Note that you can specify which language you want the voices to be in by adding an additional query string parameter `lang=X`, where `X` is a ISO 2-letter language code, e.g. `lang=en`. Defaults to `en` if not supplied.
-
-
-## Contribute
-
-To contribute, make sure you first set project to run locally (see previous sections), such you can test your code before opening up PRs.
-
-Many issues and ideas for improvements are listed in the [github issues](https://github.com/nestrischamps/nestrischamps/issues).
-
-The code is sort of messy, and yet, I have some standards hidden in this mess. Until I document them, please ask on [the discord server](https://discord.gg/Wzr4YdQWa4) before submitting PRs.
-
-
-
-## References and Equipment
-
-* Capture device: [EasierCap](https://www.amazon.com/Capture-Grabber-Recorder-Adapter-Converter/dp/B00STDO9PM)
-* Amplifying Signal splitter: [1x4 Component Video Distribution Amplifier / Splitter](https://www.amazon.com/gp/product/B00CAIBQ9E)
-
-
-## Related Projects
-
-* [NESTrisOCR](https://github.com/alex-ong/NESTrisOCR)
-* [MaxoutClub](https://maxoutclub.com/)
-* [Tetris CTM Summary](https://github.com/timotheeg/tetris_ctm_summary)
+MIT, same as NESTrisChamps. See [`LICENSE`](./LICENSE).
