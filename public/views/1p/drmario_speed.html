@@ -233,6 +233,16 @@
 				padding: 0;
 			}
 
+			/* The split list and the PILLS/MIN box stack together beside each bottle, bottom-aligned
+			   with it by #playfield-row. The split list used to sit under the bottle, but at 32px
+			   cells a race of 3+ levels pushed it into the bottom bar; beside the bottle there's
+			   room for any number of levels. */
+			.side-stack {
+				display: flex;
+				flex-direction: column;
+				gap: 6px;
+			}
+
 			/* New: per-level split times, sitting outside .board-wrap (so it stays visible even
 			   while the freeze overlay dims the bottle itself -- see updateFreezeOverlay). The
 			   split-ahead annotation (e.g. "4: 1:23 (-3)") only appears on the faster side once
@@ -243,12 +253,17 @@
 				background: #0a0b0a;
 				border: 2px solid #64b7d5;
 				border-radius: 4px;
-				padding: 6px 10px;
-				min-width: 90px;
+				padding: 6px 4px;
+				width: 90px; /* same as .side-box; fits "12: 12:34 (-12)" */
 				font-size: 12px;
+				white-space: nowrap;
 				color: #ccc;
 				text-align: center;
 				min-height: 14px;
+			}
+
+			.split-list:empty {
+				display: none;
 			}
 
 			.split-ahead {
@@ -351,9 +366,12 @@
 
 			<div id="playfield">
 				<div id="playfield-row">
-					<div class="side-box" id="side-box-1p">
-						<span class="side-box-label">PILLS/MIN</span>
-						<span class="side-box-value">0.0</span>
+					<div class="side-stack">
+						<div class="split-list" id="splits-1p"></div>
+						<div class="side-box" id="side-box-1p">
+							<span class="side-box-label">PILLS/MIN</span>
+							<span class="side-box-value">0.0</span>
+						</div>
 					</div>
 
 					<div class="player-column">
@@ -397,7 +415,6 @@
 								</div>
 							</div>
 						</div>
-						<div class="split-list" id="splits-1p"></div>
 					</div>
 
 					<div class="center-compare">
@@ -448,12 +465,14 @@
 								</div>
 							</div>
 						</div>
-						<div class="split-list" id="splits-2p"></div>
 					</div>
 
-					<div class="side-box" id="side-box-2p">
-						<span class="side-box-label">PILLS/MIN</span>
-						<span class="side-box-value">0.0</span>
+					<div class="side-stack">
+						<div class="split-list" id="splits-2p"></div>
+						<div class="side-box" id="side-box-2p">
+							<span class="side-box-label">PILLS/MIN</span>
+							<span class="side-box-value">0.0</span>
+						</div>
 					</div>
 				</div>
 			</div>
@@ -878,7 +897,7 @@
 
 			// --- Bottle/next-pill rendering (sprite-accurate, via CellRenderer.js) ----------------
 
-			const CELL_PX = 28;
+			const CELL_PX = 32; // 4x the 8px NES tile
 			const NEXT_PILL_CELL_PX = 16;
 
 			function renderBoard(canvas, board) {

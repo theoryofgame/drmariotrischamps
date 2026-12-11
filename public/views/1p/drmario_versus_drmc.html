@@ -903,10 +903,10 @@
 			// CellRenderer.js (pill halves/singles, animated viruses) instead of flat colored
 			// squares -- see drmario_versus_nes.html, which this layout's chrome is built on top
 			// of.
-			// 3.5x the native 8px NES tile -- bumped up from 24px (an exact 3x) per direct
-			// feedback that the bottles should be slightly bigger; still comfortably fits the
-			// 720px-tall page alongside the bars/strip with room to spare.
-			const CELL_PX = 28;
+			// 4x the native 8px NES tile -- bumped from 24px (3x) to 28px (3.5x) per direct
+			// feedback that the bottles should be bigger, then to 32px: a whole multiple, so plain
+			// nearest-neighbor draws every NES pixel the same width (28px's 3.5x made them uneven).
+			const CELL_PX = 32;
 			const NEXT_PILL_CELL_PX = 16; // smaller, to fit the slim top strip
 
 			function renderBoard(canvas, board) {

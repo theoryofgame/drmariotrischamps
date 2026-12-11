@@ -2,8 +2,16 @@
 // via canvas, instead of BaseGame's flat-color/gradient placeholder rendering (see
 // drmario_versus.html/drmario_single.html's older colorFor()/backgroundFor()). Built on the real
 // per-pixel bitmaps in spriteBitmaps.js -- this module's only job is turning those into cached,
-// pre-rendered offscreen canvases and blitting the right one per cell, scaled up with nearest-
-// neighbor scaling for a crisp pixel-art look.
+// pre-rendered offscreen canvases and blitting the right one per cell, scaled up with crisp
+// pixel-art scaling.
+//
+// Scaling defaults to 'sharp' (sharp bilinear, see pixelScale.js): every sprite is copied to 4x
+// once at load, then drawn to the cell size. At a whole multiple of the 8px tile (24/32/40px) it's
+// drawn with smoothing off, identical to plain nearest-neighbor; at any other size (e.g. 28px,
+// 3.5x -- no current view uses one, all are 24px or 32px) it's drawn with smoothing on, so every
+// NES pixel comes out the same width instead of nearest-neighbor's alternating 3px/4px columns. 'nearest' (setSpriteScaler(),
+// or a view URL's ?scaler=nearest) restores the original native-size draw. Per-frame drawing
+// costs the same either way.
 //
 // Virus animation deliberately does NOT use the frame OCR actually read for a given cell
 // (identifyCell()/scanBoard() already report one, live, per virus cell -- see BoardOCR.js) --
@@ -22,27 +30,33 @@ import {
 	CLEARING_PATTERN,
 } from './spriteBitmaps.js';
 import { CELL_SIZE } from './constants.js';
+import { SCALERS, upscale } from './pixelScale.js';
 
 const UNKNOWN_COLOR = '#888';
 
-function buildSpriteCanvas(bitmap) {
-	const canvas = document.createElement('canvas');
-	canvas.width = CELL_SIZE;
-	canvas.height = CELL_SIZE;
-	const ctx = canvas.getContext('2d');
-	const imageData = ctx.createImageData(CELL_SIZE, CELL_SIZE);
+let currentScaler = 'sharp';
 
-	bitmap.forEach((row, y) => {
+// spriteBitmaps.js's rows (null = transparent, else [r, g, b]) -> pixelScale.js's RGBA grid.
+function toRgbaGrid(bitmap) {
+	return bitmap.map(row =>
+		row.map(px => (px === null ? [0, 0, 0, 0] : [px[0], px[1], px[2], 255]))
+	);
+}
+
+function buildSpriteCanvas(bitmap) {
+	const grid = upscale(toRgbaGrid(bitmap), currentScaler);
+	const h = grid.length;
+	const w = grid[0].length;
+
+	const canvas = document.createElement('canvas');
+	canvas.width = w;
+	canvas.height = h;
+	const ctx = canvas.getContext('2d');
+	const imageData = ctx.createImageData(w, h);
+
+	grid.forEach((row, y) => {
 		row.forEach((px, x) => {
-			const idx = (y * CELL_SIZE + x) << 2;
-			if (px === null) {
-				imageData.data[idx + 3] = 0; // transparent
-			} else {
-				imageData.data[idx] = px[0];
-				imageData.data[idx + 1] = px[1];
-				imageData.data[idx + 2] = px[2];
-				imageData.data[idx + 3] = 255;
-			}
+			imageData.data.set(px, (y * w + x) << 2);
 		});
 	});
 
@@ -58,25 +72,52 @@ function buildClearingCanvas(color) {
 	return buildSpriteCanvas(bitmap);
 }
 
-// Built once at module load -- every sprite this file can ever draw, keyed the same way drawCell
-// below looks them up.
+// Every sprite this file can ever draw, keyed the same way drawCell below looks them up. Built at
+// module load and rebuilt whenever the scaler changes.
 const spriteCanvases = new Map();
 
-for (const color of ['red', 'blue', 'yellow']) {
-	for (const shape of ['left', 'right', 'top', 'bottom', 'single']) {
-		spriteCanvases.set(
-			`pill:${color}:${shape}`,
-			buildSpriteCanvas(PILL_SPRITES[color][shape])
-		);
+function buildAllSprites() {
+	spriteCanvases.clear();
+	for (const color of ['red', 'blue', 'yellow']) {
+		for (const shape of ['left', 'right', 'top', 'bottom', 'single']) {
+			spriteCanvases.set(
+				`pill:${color}:${shape}`,
+				buildSpriteCanvas(PILL_SPRITES[color][shape])
+			);
+		}
+		for (const frame of [0, 1]) {
+			spriteCanvases.set(
+				`virus:${color}:${frame}`,
+				buildSpriteCanvas(VIRUS_SPRITES[color][frame])
+			);
+		}
+		spriteCanvases.set(`clearing:${color}`, buildClearingCanvas(color));
 	}
-	for (const frame of [0, 1]) {
-		spriteCanvases.set(
-			`virus:${color}:${frame}`,
-			buildSpriteCanvas(VIRUS_SPRITES[color][frame])
-		);
-	}
-	spriteCanvases.set(`clearing:${color}`, buildClearingCanvas(color));
 }
+
+export const SPRITE_SCALERS = Object.keys(SCALERS);
+
+// 'sharp' (the default) or 'nearest' -- see this file's header comment. Unknown names are ignored,
+// so a typo in a view URL just leaves the default look.
+export function setSpriteScaler(name) {
+	if (!SPRITE_SCALERS.includes(name) || name === currentScaler) return;
+	currentScaler = name;
+	buildAllSprites();
+}
+
+export function getSpriteScaler() {
+	return currentScaler;
+}
+
+// A view can override the default with a query parameter on its own URL (e.g.
+// /view/drmario_speed/<secret>?scaler=nearest), so no view needs code of its own for it.
+const urlScaler =
+	typeof location !== 'undefined'
+		? new URLSearchParams(location.search).get('scaler')
+		: null;
+if (SPRITE_SCALERS.includes(urlScaler)) currentScaler = urlScaler;
+
+buildAllSprites();
 
 // A flat, shared toggle -- not tied to any one cell's own OCR-reported frame. See this file's
 // header comment for why. intervalMs is a plausible approximation, not a measured NES timing
@@ -112,6 +153,12 @@ export function drawCell(ctx, x, y, size, cell, virusFrame) {
 	const sprite = spriteCanvases.get(key);
 	if (!sprite) return;
 
-	ctx.imageSmoothingEnabled = false;
+	// A whole multiple of the native tile maps every NES pixel to the same number of screen pixels
+	// already, so smoothing there would only blur. Anywhere else, the 4x 'sharp' sprite is drawn
+	// with smoothing, which averages away the leftover fraction at color boundaries instead of
+	// dropping or doubling whole pixel columns.
+	ctx.imageSmoothingEnabled =
+		currentScaler !== 'nearest' && size % CELL_SIZE !== 0;
+	ctx.imageSmoothingQuality = 'high';
 	ctx.drawImage(sprite, x, y, size, size);
 }

@@ -138,13 +138,27 @@
 				padding: 0;
 			}
 
+			/* The split list stacks above the PILLS/MIN box beside the bottle (as in
+			   drmario_speed.html): under the bottle, at 32px cells, a long level set ran off the
+			   bottom of the page. */
+			.side-stack {
+				display: flex;
+				flex-direction: column;
+				gap: 6px;
+			}
+
+			.split-list:empty {
+				display: none;
+			}
+
 			.split-list {
 				background: #0a0b0a;
 				border: 2px solid #64b7d5;
 				border-radius: 4px;
-				padding: 6px 10px;
-				min-width: 90px;
+				padding: 6px 4px;
+				width: 90px; /* same as .side-box */
 				font-size: 12px;
+				white-space: nowrap;
 				color: #ccc;
 				text-align: center;
 				min-height: 14px;
@@ -231,9 +245,12 @@
 				<div class="bar-pill"><p id="level-set-label"></p></div>
 
 				<div class="content-row">
-					<div class="side-box" id="side-box">
-						<span class="side-box-label">PILLS/MIN</span>
-						<span class="side-box-value">0.0</span>
+					<div class="side-stack">
+						<div class="split-list" id="splits"></div>
+						<div class="side-box" id="side-box">
+							<span class="side-box-label">PILLS/MIN</span>
+							<span class="side-box-value">0.0</span>
+						</div>
 					</div>
 
 					<div class="player-column">
@@ -271,7 +288,6 @@
 								</div>
 							</div>
 						</div>
-						<div class="split-list" id="splits"></div>
 					</div>
 				</div>
 			</div>
@@ -540,7 +556,7 @@
 
 			// --- Bottle/next-pill rendering (sprite-accurate, via CellRenderer.js) ----------------
 
-			const CELL_PX = 28;
+			const CELL_PX = 32; // 4x the 8px NES tile
 			const NEXT_PILL_CELL_PX = 16;
 
 			function renderBoard(canvas, board) {
