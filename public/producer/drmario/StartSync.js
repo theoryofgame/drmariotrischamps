@@ -21,6 +21,13 @@
 // A slot that hasn't started when the window runs out plays live (delay 0), and whoever did start
 // is aligned to the latest starter among them. A slot that started alone gets delay 0 too, so its
 // held frames all come due at once and it catches straight back up to live.
+//
+// onFrame(slot, frame, at) also gets each frame's time on the delayed timeline: arrival time plus
+// the slot's delay (never later than now), or plain arrival time for frames that were held and
+// released with no delay. The trackers downstream stamp their events with it rather than with the
+// moment the frame happens to be emitted -- otherwise a burst of held frames, all emitted at once
+// when the window runs out, would start that player's run clock at the release instead of at their
+// real start (reported live: the board jumped to live after the 10s window, the timer read 0:00).
 
 export const DEFAULT_SYNC_WINDOW_MS = 10000;
 
@@ -64,7 +71,7 @@ export default class StartSync {
 			delayMs: 0,
 			holding: false,
 			startedAt: null, // arrival time of this slot's start frame, while armed
-			queue: [], // { frame, dueAt } (dueAt null while holding)
+			queue: [], // { frame, arrivedAt, dueAt } (dueAt null while holding)
 			timer: null,
 		};
 	}
@@ -149,11 +156,11 @@ export default class StartSync {
 		}
 
 		if (slot.delayMs <= 0 && slot.queue.length === 0) {
-			this.#onFrame(slotIdx, frame);
+			this.#onFrame(slotIdx, frame, now);
 			return;
 		}
 
-		slot.queue.push({ frame, dueAt: now + slot.delayMs });
+		slot.queue.push({ frame, arrivedAt: now, dueAt: now + slot.delayMs });
 		this.#schedule(slotIdx);
 	}
 
@@ -173,6 +180,7 @@ export default class StartSync {
 			// Anything already due (the last starter, whose delay is 0) flushes right away.
 			slot.queue = slot.queue.map(({ frame, arrivedAt }) => ({
 				frame,
+				arrivedAt,
 				dueAt: arrivedAt + slot.delayMs,
 			}));
 		});
@@ -204,8 +212,8 @@ export default class StartSync {
 		}
 		const now = this.#now();
 		while (slot.queue.length && (slot.queue[0].dueAt ?? 0) <= now) {
-			const { frame } = slot.queue.shift();
-			this.#onFrame(slotIdx, frame);
+			const entry = slot.queue.shift();
+			this.#onFrame(slotIdx, entry.frame, StartSync.#frameTime(entry, now));
 			if (slot.holding) return; // a reset from inside onFrame
 		}
 		this.#schedule(slotIdx);
@@ -221,7 +229,17 @@ export default class StartSync {
 		if (slot.timer) this.#clearTimeout(slot.timer);
 		const queued = slot.queue;
 		this.#slots[slotIdx] = this.#newSlot();
-		queued.forEach(({ frame }) => this.#onFrame(slotIdx, frame));
+		const now = this.#now();
+		queued.forEach(entry =>
+			this.#onFrame(slotIdx, entry.frame, StartSync.#frameTime(entry, now))
+		);
+	}
+
+	// A queued frame's time on its slot's delayed timeline: when it was due (arrival + delay), or
+	// its arrival if it was still held (no delay known yet). Capped at now, for frames flushed
+	// early (goLive/arm/resetSlot) -- a frame can't be stamped in the future.
+	static #frameTime({ arrivedAt, dueAt }, now) {
+		return Math.min(dueAt ?? arrivedAt, now);
 	}
 
 	#stopWindow() {

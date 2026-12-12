@@ -8,6 +8,7 @@ import {
 } from '@jest/globals';
 import RoundTracker from '../public/producer/drmario/RoundTracker.js';
 import SpeedRunTracker from '../public/producer/drmario/SpeedRunTracker.js';
+import StartSync from '../public/producer/drmario/StartSync.js';
 import { COLS, ROWS } from '../public/producer/drmario/constants.js';
 
 // SpeedRunTracker only ever reacts to RoundTracker's own events, never raw pixels, so it's tested
@@ -289,5 +290,89 @@ describe('SpeedRunTracker', () => {
 			expect(events.length).toBeGreaterThan(0);
 			expect(events[events.length - 1].status).toBe('in_progress');
 		});
+	});
+});
+
+// Wired the way drmario_speed.html wires them: StartSync's frames feed a RoundTracker, and the
+// SpeedRunTracker's clock reads the time of the frame being processed.
+describe('SpeedRunTracker behind StartSync', () => {
+	function setup(windowMs) {
+		let now = 0;
+		const timers = new Map();
+		let nextId = 1;
+		const clock = {
+			now: () => now,
+			setTimeout: (fn, ms) => {
+				timers.set(nextId, { fn, at: now + ms });
+				return nextId++;
+			},
+			clearTimeout: id => timers.delete(id),
+			advance(ms) {
+				const target = now + ms;
+				for (;;) {
+					const due = [...timers.entries()]
+						.filter(([, t]) => t.at <= target)
+						.sort((a, b) => a[1].at - b[1].at)[0];
+					if (!due) break;
+					timers.delete(due[0]);
+					now = due[1].at;
+					due[1].fn();
+				}
+				now = target;
+			},
+		};
+
+		const roundTrackers = [new RoundTracker(), new RoundTracker()];
+		let frameTime = null;
+		const runs = roundTrackers.map(rt => {
+			const run = new SpeedRunTracker(rt, {
+				now: () => frameTime ?? clock.now(),
+			});
+			run.setLevelSet([0]);
+			return run;
+		});
+		const sync = new StartSync({
+			windowMs,
+			onFrame: (slot, data, at) => {
+				frameTime = at;
+				roundTrackers[slot].processFrame(data);
+				frameTime = null;
+			},
+			now: clock.now,
+			setTimeout: clock.setTimeout,
+			clearTimeout: clock.clearTimeout,
+		});
+		return { sync, clock, runs };
+	}
+
+	it('a lone starter released by the window shows the time since their real start', () => {
+		const { sync, clock, runs } = setup(10000);
+		sync.arm();
+		sync.push(0, frame({ result: 'game_over' }));
+		clock.advance(1000);
+		sync.push(0, frame({ level: 0, virus: 0 }), { start: true }); // round_start, held
+		clock.advance(2000);
+		sync.push(0, frame({ level: 0, virus: 4 })); // round_ready, held
+		expect(runs[0].getSnapshot().status).toBe('idle');
+
+		clock.advance(8000); // window runs out at 11000: held frames processed now
+		const snapshot = runs[0].getSnapshot();
+		expect(snapshot.status).toBe('in_progress');
+		expect(snapshot.runStartTime).toBe(1000);
+		expect(snapshot.elapsedMs).toBe(10000);
+	});
+
+	it('a delayed starter still counts from the moment both starts line up', () => {
+		const { sync, clock, runs } = setup(10000);
+		sync.arm();
+		sync.push(0, frame({ result: 'game_over' }));
+		sync.push(1, frame({ result: 'game_over' }));
+		clock.advance(1000);
+		sync.push(0, frame({ level: 0, virus: 0 }), { start: true });
+		clock.advance(3000);
+		sync.push(1, frame({ level: 0, virus: 0 }), { start: true });
+
+		expect(runs[0].getSnapshot().runStartTime).toBe(4000);
+		expect(runs[1].getSnapshot().runStartTime).toBe(4000);
 	});
 });

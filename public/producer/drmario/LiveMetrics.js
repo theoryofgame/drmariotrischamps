@@ -32,6 +32,7 @@ export const SALT_SECONDS_PER_ROW = 0.25;
 
 export default class LiveMetrics extends EventTarget {
 	#carryAcrossLevels;
+	#now;
 	#roundId = null;
 	#runStartTime = null;
 	#lastRoundEndOutcome = null;
@@ -60,10 +61,16 @@ export default class LiveMetrics extends EventTarget {
 	// them to start over even mid-run (see #onRoundStart/#resetLevelStats). Versus has no such
 	// ambiguity today (no "advance to a harder level, same run" concept there), so it keeps the
 	// simpler always-full-reset-on-round_start behavior, the default here.
-	constructor(roundTracker, { carryAcrossLevels = false } = {}) {
+	// `now`: the clock rates are timed against (see SpeedRunTracker.js's constructor -- the Speed
+	// view passes the same frame-time clock to both).
+	constructor(
+		roundTracker,
+		{ carryAcrossLevels = false, now = () => Date.now() } = {}
+	) {
 		super();
 
 		this.#carryAcrossLevels = carryAcrossLevels;
+		this.#now = now;
 
 		roundTracker.addEventListener('round_start', e =>
 			this.#onRoundStart(e.detail)
@@ -161,7 +168,7 @@ export default class LiveMetrics extends EventTarget {
 	}
 
 	#reset() {
-		this.#runStartTime = Date.now();
+		this.#runStartTime = this.#now();
 		this.#piecesCount = 0;
 		this.#virusClearsCount = 0;
 		this.#resetLevelStats();
@@ -192,7 +199,7 @@ export default class LiveMetrics extends EventTarget {
 
 	getSnapshot() {
 		const elapsedMinutes = this.#runStartTime
-			? (Date.now() - this.#runStartTime) / 60000
+			? (this.#now() - this.#runStartTime) / 60000
 			: 0;
 		const rate = count => (elapsedMinutes > 0 ? count / elapsedMinutes : 0);
 

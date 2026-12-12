@@ -39,7 +39,8 @@ function setup(options = {}) {
 	const emitted = [];
 	const releases = [];
 	const sync = new StartSync({
-		onFrame: (slot, frame) => emitted.push({ slot, frame, at: clock.now() }),
+		onFrame: (slot, frame, frameAt) =>
+			emitted.push({ slot, frame, at: clock.now(), frameAt }),
 		onRelease: info => releases.push(info),
 		now: clock.now,
 		setTimeout: clock.setTimeout,
@@ -89,24 +90,32 @@ describe('StartSync', () => {
 		expect(sync.state).toBe('running');
 		// Both start frames show at the same instant.
 		expect(emitted).toEqual([
-			{ slot: 0, frame: 'p1-start', at: 3000 },
-			{ slot: 1, frame: 'p2-start', at: 3000 },
+			{ slot: 0, frame: 'p1-start', at: 3000, frameAt: 3000 },
+			{ slot: 1, frame: 'p2-start', at: 3000, frameAt: 3000 },
 		]);
 
 		// Player 1's held frames keep their original spacing, 3s late.
 		clock.advance(100);
-		expect(emitted.at(-1)).toEqual({ slot: 0, frame: 'p1-f1', at: 3100 });
+		expect(emitted.at(-1)).toMatchObject({ slot: 0, frame: 'p1-f1', at: 3100 });
 		clock.advance(1900);
-		expect(emitted.at(-1)).toEqual({ slot: 0, frame: 'p1-f2', at: 5000 });
+		expect(emitted.at(-1)).toMatchObject({ slot: 0, frame: 'p1-f2', at: 5000 });
 
 		// New frames after release: player 1 delayed by 3s, player 2 live.
 		sync.push(0, 'p1-later'); // arrives t=5000
 		sync.push(1, 'p2-later');
-		expect(emitted.at(-1)).toEqual({ slot: 1, frame: 'p2-later', at: 5000 });
+		expect(emitted.at(-1)).toMatchObject({
+			slot: 1,
+			frame: 'p2-later',
+			at: 5000,
+		});
 		clock.advance(2999);
 		expect(emitted.some(e => e.frame === 'p1-later')).toBe(false);
 		clock.advance(1);
-		expect(emitted.at(-1)).toEqual({ slot: 0, frame: 'p1-later', at: 8000 });
+		expect(emitted.at(-1)).toMatchObject({
+			slot: 0,
+			frame: 'p1-later',
+			at: 8000,
+		});
 	});
 
 	test('keeps frame order within a slot', () => {
@@ -272,5 +281,72 @@ describe('StartSync', () => {
 		expect(emitted.map(e => e.frame)).toEqual(['start', 'f1']);
 		expect(sync.isHolding(0)).toBe(false);
 		expect(releases).toEqual([]);
+	});
+
+	test('each frame carries its time on the delayed timeline', () => {
+		const { sync, clock, emitted } = setup();
+		sync.push(0, 'live'); // not armed: stamped with its arrival
+		expect(emitted.at(-1)).toMatchObject({ frame: 'live', frameAt: 0 });
+
+		sync.arm();
+		clock.advance(1000);
+		sync.push(0, 'p1-start', { start: true });
+		clock.advance(3000);
+		sync.push(1, 'p2-start', { start: true }); // released: player 1 delayed 3s
+		// Both starts land on the same instant on the delayed timeline.
+		expect(emitted.slice(-2).map(e => [e.frame, e.frameAt])).toEqual([
+			['p1-start', 4000],
+			['p2-start', 4000],
+		]);
+
+		clock.advance(3000);
+		sync.push(0, 'p1-next'); // arrives at 7000, due at 10000
+		clock.advance(3000);
+		expect(emitted.at(-1)).toMatchObject({ frame: 'p1-next', frameAt: 10000 });
+	});
+
+	test('a lone starter released by the window keeps its real arrival times', () => {
+		const { sync, clock, emitted } = setup({ windowMs: 10000 });
+		sync.arm();
+		clock.advance(500);
+		sync.push(0, 'start', { start: true });
+		clock.advance(4000);
+		sync.push(0, 'mid');
+		clock.advance(6000); // window runs out at 10500: both emitted together
+		expect(
+			emitted.map(({ frame, at, frameAt }) => ({ frame, at, frameAt }))
+		).toEqual([
+			{ frame: 'start', at: 10500, frameAt: 500 },
+			{ frame: 'mid', at: 10500, frameAt: 4500 },
+		]);
+	});
+
+	test('frames flushed early are stamped no later than now', () => {
+		const { sync, clock, emitted } = setup();
+		sync.arm();
+		sync.push(0, 'p1-start', { start: true });
+		clock.advance(5000);
+		sync.push(1, 'p2-start', { start: true }); // player 1 delayed 5s
+		sync.push(0, 'p1-next'); // due at 10000
+		clock.advance(1000);
+		sync.goLive(); // everything queued comes out now, at 6000
+		expect(
+			emitted
+				.filter(e => e.slot === 0)
+				.map(({ frame, frameAt }) => ({ frame, frameAt }))
+		).toEqual([
+			{ frame: 'p1-start', frameAt: 5000 },
+			{ frame: 'p1-next', frameAt: 6000 },
+		]);
+	});
+
+	test('a held slot flushed by arm() is stamped with its arrival times', () => {
+		const { sync, clock, emitted } = setup();
+		sync.arm();
+		clock.advance(200);
+		sync.push(0, 'p1-start', { start: true });
+		clock.advance(800);
+		sync.arm();
+		expect(emitted.at(-1)).toMatchObject({ frame: 'p1-start', frameAt: 200 });
 	});
 });

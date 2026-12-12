@@ -599,14 +599,32 @@
 			// multi-level playthrough, so pieces/viruses-per-minute should span the whole race, not
 			// reset every level clear (it still resets on a genuine game_over/topout, which is
 			// correct -- see LiveMetrics.js's header comment).
+			// The time of the frame each player's trackers are processing right now (StartSync's
+			// delayed-timeline time, see StartSync.js), or null between frames. The run timer and
+			// rates stamp events with it, so a burst of held frames released at once -- the start
+			// sync window running out on a lone starter -- still counts from that player's real
+			// start, rather than from the release (reported live: timer at 0:00 after a 10s hold).
+			const frameTime = { player1: null, player2: null };
+			const clockFor = playerKey => () => frameTime[playerKey] ?? Date.now();
+
 			const stats = {
-				player1: new LiveMetrics(trackers.player1, { carryAcrossLevels: true }),
-				player2: new LiveMetrics(trackers.player2, { carryAcrossLevels: true }),
+				player1: new LiveMetrics(trackers.player1, {
+					carryAcrossLevels: true,
+					now: clockFor('player1'),
+				}),
+				player2: new LiveMetrics(trackers.player2, {
+					carryAcrossLevels: true,
+					now: clockFor('player2'),
+				}),
 			};
 
 			const speedTrackers = {
-				player1: new SpeedRunTracker(trackers.player1),
-				player2: new SpeedRunTracker(trackers.player2),
+				player1: new SpeedRunTracker(trackers.player1, {
+					now: clockFor('player1'),
+				}),
+				player2: new SpeedRunTracker(trackers.player2, {
+					now: clockFor('player2'),
+				}),
 			};
 
 			// --- Start sync -------------------------------------------------------------------------
@@ -660,9 +678,9 @@
 			const startSync = new StartSync({
 				// Delayed frames are emitted from timers, outside connection.onMessage's own
 				// try/catch, so catch here too.
-				onFrame: (slot, data) => {
+				onFrame: (slot, data, at) => {
 					try {
-						renderFrame(slot === 0 ? 'player1' : 'player2', data);
+						renderFrame(slot === 0 ? 'player1' : 'player2', data, at);
 					} catch (e) {
 						console.error(e);
 					}
@@ -1103,7 +1121,7 @@
 				canvas.height = NEXT_PILL_CELL_PX;
 			});
 
-			function renderFrame(playerKey, data) {
+			function renderFrame(playerKey, data, at = null) {
 				const suffix = DOM_SUFFIX[playerKey];
 
 				document.getElementById(`player-name-${suffix}`).textContent =
@@ -1134,7 +1152,12 @@
 				document.getElementById(`spd-${suffix}`).textContent =
 					internalSpeed ?? '?';
 
-				trackers[playerKey].processFrame(data);
+				frameTime[playerKey] = at;
+				try {
+					trackers[playerKey].processFrame(data);
+				} finally {
+					frameTime[playerKey] = null;
+				}
 			}
 
 			// --- Wire protocol ----------------------------------------------------------------------

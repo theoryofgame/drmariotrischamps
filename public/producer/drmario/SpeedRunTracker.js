@@ -41,9 +41,15 @@ export default class SpeedRunTracker extends EventTarget {
 	#attemptsPerLevel = {};
 	#remainingViruses = null;
 	#pendingClearTimestamp = null;
+	#now;
 
-	constructor(roundTracker) {
+	// `now` is the clock every timestamp comes from. drmario_speed.html passes one that reads the
+	// time of the frame being processed (StartSync's delayed-timeline time), so frames released in
+	// a burst still stamp the run start, clears and splits with when they really happened.
+	constructor(roundTracker, { now = () => Date.now() } = {}) {
 		super();
+
+		this.#now = now;
 
 		// round_start's own level is non-null whenever it was already readable on the frame that
 		// triggered it (the common case) -- round_level_confirmed only fires later, and only for a
@@ -103,7 +109,7 @@ export default class SpeedRunTracker extends EventTarget {
 		if (isRunStart) {
 			this.#status = STATUS.IN_PROGRESS;
 			this.#currentLevelSetIndex = 0;
-			this.#runStartTime = Date.now();
+			this.#runStartTime = this.#now();
 			this.#completedAt = null;
 			this.#splits = {};
 			this.#attemptsPerLevel = {};
@@ -148,7 +154,7 @@ export default class SpeedRunTracker extends EventTarget {
 		}
 
 		if (this.#remainingViruses === 0 && this.#pendingClearTimestamp === null) {
-			this.#pendingClearTimestamp = Date.now();
+			this.#pendingClearTimestamp = this.#now();
 		}
 
 		this.#emitUpdate();
@@ -164,7 +170,7 @@ export default class SpeedRunTracker extends EventTarget {
 			// See MAX_CLEAR_TIMESTAMP_LAG_MS's own comment and QualifyRunTracker.js's #onRoundEnd
 			// for the full reasoning -- a stale pendingClearTimestamp under-reports this level's
 			// split and leaks the missing time onto the next level's own live elapsed display.
-			const now = Date.now();
+			const now = this.#now();
 			const clearedAt =
 				this.#pendingClearTimestamp !== null &&
 				now - this.#pendingClearTimestamp <= MAX_CLEAR_TIMESTAMP_LAG_MS
@@ -200,7 +206,7 @@ export default class SpeedRunTracker extends EventTarget {
 	getSnapshot() {
 		let elapsedMs = 0;
 		if (this.#status === STATUS.IN_PROGRESS) {
-			elapsedMs = Date.now() - this.#runStartTime;
+			elapsedMs = this.#now() - this.#runStartTime;
 		} else if (this.#status === STATUS.COMPLETE) {
 			elapsedMs = this.#completedAt - this.#runStartTime;
 		}
