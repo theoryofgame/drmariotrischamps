@@ -323,9 +323,37 @@ export default class RoundTracker extends EventTarget {
 				);
 			}
 
+			const previousVirusCount = this.#virusCount;
 			this.#virusCount = frame.virus ?? this.#virusCount;
 
+			// Population only ever counts up, so a drop means play is already under way: this
+			// round was picked up after its viruses finished appearing (frames before it never
+			// reached this tracker -- a view reloaded mid-level, or a stretch of frames lost
+			// upstream), and the count will never reach the target. Without this the round stayed
+			// POPULATING for the whole level, so nothing downstream ever learned the live count
+			// (reported live: Speed's viruses-ahead stuck on a level's full target until the next
+			// level). The count before the drop stands in for the population's peak.
 			if (
+				previousVirusCount !== null &&
+				this.#virusCount !== null &&
+				this.#virusCount < previousVirusCount
+			) {
+				this.#phase = PHASE.PLAYING;
+				this.dispatchEvent(
+					new CustomEvent('round_ready', {
+						detail: { roundId: this.#roundId, virusCount: previousVirusCount },
+					})
+				);
+				this.dispatchEvent(
+					new CustomEvent('virus_cleared', {
+						detail: {
+							roundId: this.#roundId,
+							count: previousVirusCount - this.#virusCount,
+							virusCount: this.#virusCount,
+						},
+					})
+				);
+			} else if (
 				this.#virusTargetCount !== null &&
 				this.#virusCount !== null &&
 				this.#virusCount >= this.#virusTargetCount

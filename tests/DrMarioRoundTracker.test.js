@@ -87,6 +87,35 @@ describe('RoundTracker', () => {
 			expect(events[1].detail).toEqual({ roundId: 1, virusCount: 4 });
 		});
 
+		it('flags a round picked up mid-level ready on its first virus clear, instead of waiting forever for the target', () => {
+			// Level 7's target is 32, but this tracker's first frame is already mid-play with 20
+			// left (a view reloaded mid-level, or frames lost upstream): the count only ever goes
+			// down from here and never reaches 32.
+			tracker.processFrame(frame({ level: 7, virus: 20 }));
+			tracker.processFrame(frame({ level: 7, virus: 20 }));
+			expect(events.map(e => e.type)).toEqual(['round_start']);
+
+			tracker.processFrame(frame({ level: 7, virus: 17 }));
+			expect(events.map(e => e.type)).toEqual([
+				'round_start',
+				'round_ready',
+				'virus_cleared',
+			]);
+			expect(events[1].detail).toEqual({ roundId: 1, virusCount: 20 });
+			expect(events[2].detail).toEqual({
+				roundId: 1,
+				count: 3,
+				virusCount: 17,
+			});
+
+			// ...and from then on it's an ordinary round in play.
+			tracker.processFrame(frame({ level: 7, virus: 16 }));
+			expect(events.at(-1)).toMatchObject({
+				type: 'virus_cleared',
+				detail: { count: 1, virusCount: 16 },
+			});
+		});
+
 		it('caps the virus target at 84 for level 21+ instead of letting 4*(level+1) keep climbing', () => {
 			tracker.processFrame(frame({ level: 21, virus: 0 }));
 			expect(events[0].detail).toEqual({

@@ -131,11 +131,21 @@ export default class SpeedRunTracker extends EventTarget {
 	// Precise split timing: stash the moment remainingViruses first reaches 0 here, but
 	// #onRoundEnd only *uses* it once round_end actually confirms stage_clear on the expected
 	// level -- so a single garbled OCR frame misreading virus count can't corrupt state.
-	#onVirusCleared({ count }) {
-		if (this.#status !== STATUS.IN_PROGRESS || this.#remainingViruses === null)
-			return;
+	// Takes the event's absolute virusCount (the panel's own VIRUS number) rather than
+	// subtracting `count` from a starting figure: that figure only arrives with round_ready, and a
+	// round whose round_ready never reached this tracker would otherwise ignore every clear for
+	// the rest of the level (reported live on Speed: viruses-ahead stuck on a level's full target
+	// until the next level). `count` stays as the fallback for an event without a virusCount.
+	#onVirusCleared({ count, virusCount }) {
+		if (this.#status !== STATUS.IN_PROGRESS) return;
 
-		this.#remainingViruses = Math.max(0, this.#remainingViruses - count);
+		if (virusCount !== null && virusCount !== undefined) {
+			this.#remainingViruses = virusCount;
+		} else if (this.#remainingViruses !== null) {
+			this.#remainingViruses = Math.max(0, this.#remainingViruses - count);
+		} else {
+			return;
+		}
 
 		if (this.#remainingViruses === 0 && this.#pendingClearTimestamp === null) {
 			this.#pendingClearTimestamp = Date.now();
@@ -222,8 +232,12 @@ export default class SpeedRunTracker extends EventTarget {
 			);
 		}
 
+		// Until the live count is known, the full target of the level the set is on -- not of
+		// #currentLevel, which right after a clear still names the level just cleared.
 		const remainingOnCurrentLevel =
-			this.#remainingViruses ?? virusTarget(this.#currentLevel) ?? 0;
+			this.#remainingViruses ??
+			virusTarget(this.#levelSet[this.#currentLevelSetIndex]) ??
+			0;
 
 		const remainingFutureLevels = this.#levelSet
 			.slice(this.#currentLevelSetIndex + 1)

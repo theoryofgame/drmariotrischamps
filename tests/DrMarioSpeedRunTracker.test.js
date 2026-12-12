@@ -237,18 +237,30 @@ describe('SpeedRunTracker', () => {
 			);
 		});
 
-		it('is a transient approximation right after a level clear, before the next level is confirmed', () => {
+		it("counts the next level's full target right after a level clear, before it's confirmed", () => {
 			populateAndClear(roundTracker, 4, 20);
 			roundTracker.processFrame(frame({ result: 'stage_clear' }));
 
-			// level 4 is done and currentLevelSetIndex has already advanced to point at level 5,
-			// but currentLevel itself is still 4 (no round_start/round_level_confirmed for level 5
-			// has fired yet) and remainingViruses was reset to null on round_end. So this falls
-			// back to virusTarget(currentLevel) = virusTarget(4) = 20 for the "current level" term
-			// -- a stale value -- plus the actual future levels (6, 7) only, since level 5 is
-			// already excluded by the advanced index. Not a steady-state value, just documenting
-			// the brief gap between round boundaries.
-			expect(tracker.getSnapshot().totalVirusesRemaining).toBe(20 + 28 + 32);
+			// Level 4 is done and the set has moved on to level 5, though no round_start for it
+			// has fired yet: 5, 6 and 7 are all still to play in full.
+			expect(tracker.getSnapshot().totalVirusesRemaining).toBe(24 + 28 + 32);
+		});
+
+		it('follows the live count when the first level was picked up mid-level', () => {
+			// This tracker's first frame of level 4 is already mid-play with 15 of 20 left (its
+			// round_ready never arrives -- the count can't climb back to 20).
+			roundTracker.processFrame(frame({ level: 4, virus: 15 }));
+			expect(tracker.getSnapshot().status).toBe('in_progress');
+
+			roundTracker.processFrame(frame({ level: 4, virus: 13 }));
+			expect(tracker.getSnapshot().totalVirusesRemaining).toBe(
+				13 + 24 + 28 + 32
+			);
+
+			roundTracker.processFrame(frame({ level: 4, virus: 9 }));
+			expect(tracker.getSnapshot().totalVirusesRemaining).toBe(
+				9 + 24 + 28 + 32
+			);
 		});
 
 		it('is 0 once the run is complete', () => {

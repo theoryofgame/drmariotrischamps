@@ -91,7 +91,8 @@ export default class StartSync {
 		return Boolean(this.#slots[slotIdx]?.holding);
 	}
 
-	// A new race: drop anything queued, go back to live, then wait for both starts.
+	// A new race: back to live, then wait for both starts. Anything still queued is emitted
+	// first, in order, never dropped (see #clearSlot()).
 	arm() {
 		this.#stopWindow();
 		this.#slots.forEach((_, idx) => this.#clearSlot(idx));
@@ -105,22 +106,13 @@ export default class StartSync {
 		this.#state = STATE.IDLE;
 	}
 
-	// Sync switched off mid-race: jump straight to live without losing anything. Unlike arm()/
-	// disarm(), queued frames aren't dropped -- they're emitted right away, in order, so the
-	// trackers still see every frame (a dropped stretch could hide a level clear). The delayed
+	// Sync switched off mid-race: jump straight to live without losing anything. The delayed
 	// player's board just skips ahead to live.
 	goLive() {
-		this.#stopWindow();
-		this.#state = STATE.IDLE;
-		this.#slots.forEach((slot, idx) => {
-			if (slot.timer) this.#clearTimeout(slot.timer);
-			const queued = slot.queue;
-			this.#slots[idx] = this.#newSlot();
-			queued.forEach(({ frame }) => this.#onFrame(idx, frame));
-		});
+		this.disarm();
 	}
 
-	// One slot's run was aborted: drop its queued frames and put it back to live, leaving the
+	// One slot's run was aborted: flush its queued frames and put it back to live, leaving the
 	// other slot's delay alone. If that slot was the only one held while armed, the window stops
 	// too (nothing left to wait on).
 	resetSlot(slotIdx) {
@@ -219,10 +211,17 @@ export default class StartSync {
 		this.#schedule(slotIdx);
 	}
 
+	// Back to live, emitting anything still queued right away, in order. Never dropped: the
+	// trackers downstream have to see every frame, or they miss what was in them -- a dropped
+	// stretch can hide a level clear, or a round's start (the bottle filling with viruses), which
+	// left the viruses-ahead count stuck on a level's full target for the whole level (reported
+	// live, after a reset between races while a player's start was still being held).
 	#clearSlot(slotIdx) {
 		const slot = this.#slots[slotIdx];
 		if (slot.timer) this.#clearTimeout(slot.timer);
+		const queued = slot.queue;
 		this.#slots[slotIdx] = this.#newSlot();
+		queued.forEach(({ frame }) => this.#onFrame(slotIdx, frame));
 	}
 
 	#stopWindow() {

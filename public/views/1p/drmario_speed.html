@@ -189,8 +189,9 @@
 				gap: 6px;
 			}
 
-			/* Top strip: same 3 boxes as drmario_versus_drmc.html (VIR/next-pill/SPD) plus a 4th,
-			   TIME -- the live per-player run clock, since Speed has no shared round boundary to
+			/* Top strip: drmario_versus_drmc.html's 3 boxes (VIR/next-pill/SPD) plus LVL in front --
+			   the level each player is on, since in a race they can be on different ones -- and
+			   TIME, the live per-player run clock, since Speed has no shared round boundary to
 			   hang a single timer off of the way the versus layout's top-bar pill does. */
 			.top-strip {
 				display: flex;
@@ -405,6 +406,10 @@
 					<div class="player-column">
 						<div class="top-strip">
 							<div class="strip-box">
+								<span class="strip-label">LVL</span>
+								<span class="strip-value" id="lvl-1p">?</span>
+							</div>
+							<div class="strip-box">
 								<span class="strip-label">VIR</span>
 								<span class="strip-value" id="vir-1p">?</span>
 							</div>
@@ -455,6 +460,10 @@
 
 					<div class="player-column">
 						<div class="top-strip">
+							<div class="strip-box">
+								<span class="strip-label">LVL</span>
+								<span class="strip-value" id="lvl-2p">?</span>
+							</div>
 							<div class="strip-box">
 								<span class="strip-label">VIR</span>
 								<span class="strip-value" id="vir-2p">?</span>
@@ -854,13 +863,10 @@
 					formatTime(elapsedMs);
 			}
 
-			// Per direct instruction: the displayed number is each level's own duration (this
-			// level's cumulative split minus the previous level's), not the running total elapsed
-			// since the run started -- SpeedRunTracker.splits itself stays cumulative (checkpoint
-			// time since runStartTime), since that's what the ahead-by comparison below actually
-			// needs: "how much total race time ahead was I once I reached this level," not "who
-			// cleared this one level faster." Only the *faster* side gets the parenthetical
-			// annotation (the trailing side's own plain time already makes their deficit obvious).
+			// Each level shows SpeedRunTracker's cumulative split (total race time when that level
+			// was cleared). Only the *faster* side of a checkpoint both players have reached gets
+			// the parenthetical time-ahead annotation (the trailing side's own plain time already
+			// makes their deficit obvious).
 			function renderSplitList(suffix) {
 				const snapshot = latestRunSnapshot[suffix];
 				const otherSnapshot = latestRunSnapshot[suffix === '1p' ? '2p' : '1p'];
@@ -871,28 +877,29 @@
 					return;
 				}
 
+				// Cumulative so it lines up with the leader's "(-N)": both are about the whole race to
+				// that point. It used to show each level's own duration, which read as contradicting
+				// the annotation (reported live).
 				el.innerHTML = levelSet
-					.map((level, index) => {
+					.map(level => {
 						const cumulative = snapshot.splits[level];
 						if (cumulative == null) return `<div>${level}: --:--</div>`;
-
-						const previousLevel = index > 0 ? levelSet[index - 1] : null;
-						const previousCumulative =
-							previousLevel != null ? (snapshot.splits[previousLevel] ?? 0) : 0;
-						const levelTime = cumulative - previousCumulative;
 
 						let annotation = '';
 						const otherCumulative = otherSnapshot?.splits[level];
 						if (otherCumulative != null) {
-							const diffSeconds = Math.round(
-								(otherCumulative - cumulative) / 1000
-							);
+							// Whole seconds as displayed (formatTime() floors), so the annotation is
+							// always exactly the gap between the two times on screen -- rounding the
+							// raw gap could put "(-1)" beside two identical times.
+							const diffSeconds =
+								Math.floor(otherCumulative / 1000) -
+								Math.floor(cumulative / 1000);
 							if (diffSeconds > 0) {
 								annotation = ` <span class="split-ahead">(-${diffSeconds})</span>`;
 							}
 						}
 
-						return `<div>${level}: ${formatTime(levelTime)}${annotation}</div>`;
+						return `<div>${level}: ${formatTime(cumulative)}${annotation}</div>`;
 					})
 					.join('');
 			}
@@ -1105,6 +1112,8 @@
 					data.speed,
 					piecesEnteredThisRound[playerKey]
 				);
+				document.getElementById(`lvl-${suffix}`).textContent =
+					data.level ?? '?';
 				document.getElementById(`vir-${suffix}`).textContent =
 					data.virus ?? '?';
 				document.getElementById(`spd-${suffix}`).textContent =

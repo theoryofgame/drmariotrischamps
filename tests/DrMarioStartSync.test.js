@@ -160,7 +160,7 @@ describe('StartSync', () => {
 		expect(sync.isHolding(0)).toBe(false);
 	});
 
-	test('arm() drops queued frames and returns to live', () => {
+	test('arm() flushes queued frames and returns to live', () => {
 		const { sync, clock, emitted } = setup();
 		sync.arm();
 		sync.push(0, 'a', { start: true });
@@ -170,14 +170,15 @@ describe('StartSync', () => {
 
 		sync.arm();
 		expect(sync.getDelays()).toEqual([0, 0]);
+		expect(emitted.at(-1)).toMatchObject({ slot: 0, frame: 'queued' }); // right away
 		clock.advance(10000);
-		expect(emitted.some(e => e.frame === 'queued')).toBe(false);
+		expect(emitted.filter(e => e.frame === 'queued')).toHaveLength(1);
 		sync.push(0, 'live');
 		expect(emitted.at(-1).frame).toBe('live');
 		expect(clock.pending()).toBe(0);
 	});
 
-	test('resetSlot drops one slot back to live and leaves the other delayed', () => {
+	test('resetSlot puts one slot back to live and leaves the other delayed', () => {
 		const { sync, clock, emitted } = setup();
 		sync.arm();
 		sync.push(0, 'a', { start: true });
@@ -197,7 +198,8 @@ describe('StartSync', () => {
 		sync.resetSlot(0);
 		clock.advance(5000);
 		expect(releases).toEqual([]);
-		expect(emitted).toEqual([]); // the held start frame was dropped
+		// The held start frame was emitted on the reset, not dropped.
+		expect(emitted).toMatchObject([{ slot: 0, frame: 'a' }]);
 		expect(sync.state).toBe('armed');
 
 		// Still armed: the next starts sync normally.
@@ -236,7 +238,8 @@ describe('StartSync', () => {
 		sync.disarm();
 		expect(sync.state).toBe('idle');
 		sync.push(0, 'b', { start: true });
-		expect(emitted.map(e => e.frame)).toEqual(['b']);
+		// The held 'a' is flushed on disarm, never dropped.
+		expect(emitted.map(e => e.frame)).toEqual(['a', 'b']);
 	});
 
 	test('goLive() emits queued frames at once, in order, then passes through live', () => {

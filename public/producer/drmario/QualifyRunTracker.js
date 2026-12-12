@@ -109,11 +109,21 @@ export default class QualifyRunTracker extends EventTarget {
 		this.#emitUpdate();
 	}
 
-	#onVirusCleared({ count }) {
-		if (this.#status !== STATUS.IN_PROGRESS || this.#remainingViruses === null)
-			return;
+	// Takes the event's absolute virusCount (the panel's own VIRUS number) rather than
+	// subtracting `count` from a starting figure: that figure only arrives with round_ready, and a
+	// round whose round_ready never reached this tracker would otherwise ignore every clear for
+	// the rest of the level (reported live on Speed: viruses-ahead stuck on a level's full target
+	// until the next level). `count` stays as the fallback for an event without a virusCount.
+	#onVirusCleared({ count, virusCount }) {
+		if (this.#status !== STATUS.IN_PROGRESS) return;
 
-		this.#remainingViruses = Math.max(0, this.#remainingViruses - count);
+		if (virusCount !== null && virusCount !== undefined) {
+			this.#remainingViruses = virusCount;
+		} else if (this.#remainingViruses !== null) {
+			this.#remainingViruses = Math.max(0, this.#remainingViruses - count);
+		} else {
+			return;
+		}
 
 		if (this.#remainingViruses === 0 && this.#pendingClearTimestamp === null) {
 			this.#pendingClearTimestamp = Date.now();
