@@ -9,7 +9,12 @@ import {
 	identifyNextPill,
 	scanBoard,
 } from '../public/producer/drmario/BoardOCR.js';
-import { COLS, ROWS } from '../public/producer/drmario/constants.js';
+import {
+	COLS,
+	ROWS,
+	FIELD,
+	CELL_SIZE,
+} from '../public/producer/drmario/constants.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES_DIR = path.join(__dirname, 'fixtures', 'dr_mario');
@@ -299,6 +304,68 @@ describe('DrMarioBoardOCR', () => {
 				type: 'virus',
 				color: 'blue',
 			});
+		});
+	});
+
+	describe('neighbor bleed', () => {
+		// Copies of a fixture with one cell's pixels moved, so a test can stage what a real
+		// capture did without touching the shared fixture.
+		function cloneImage(image) {
+			return { ...image, data: Uint8Array.from(image.data) };
+		}
+
+		function shiftUp(image, x0, x1, y0, y1, by) {
+			for (let y = y0 - by; y < y1; y++) {
+				for (let x = x0; x < x1; x++) {
+					const to = (y * image.width + x) * 4;
+					const from = ((y + by) * image.width + x) * 4;
+					for (let c = 0; c < 4; c++) image.data[to + c] = image.data[from + c];
+				}
+			}
+		}
+
+		it('reads an empty cell as empty when the pill below it renders 1px high', () => {
+			// Seen on a real composite capture: a pill 1px above its usual alignment put a 1px
+			// sliver of its top edge into the bottom row of the empty cell above it.
+			expect(identifyCell(pillShapes, 7, 1).type).toBe('empty');
+
+			const image = cloneImage(pillShapes);
+			const x0 = FIELD.x + 7 * CELL_SIZE;
+			const y0 = FIELD.y + 2 * CELL_SIZE;
+			shiftUp(image, x0, x0 + CELL_SIZE, y0, y0 + 4 * CELL_SIZE, 1);
+
+			expect(identifyCell(image, 7, 1).type).toBe('empty');
+			// (Its shape isn't checked: shifting the whole column also moves the next pill's top
+			// edge into this cell's bottom row, which is a different question.)
+			expect(identifyCell(image, 7, 2).type).toBe('pill');
+		});
+
+		it('ignores a thin sliver along any edge of an empty cell, but not content in the middle', () => {
+			const paint = (image, xs, ys) => {
+				for (const y of ys) {
+					for (const x of xs) {
+						const i = (y * image.width + x) * 4;
+						image.data.set([248, 216, 0, 255], i);
+					}
+				}
+			};
+			const range = (from, to) =>
+				Array.from({ length: to - from }, (_, i) => from + i);
+			const x0 = FIELD.x;
+			const y0 = FIELD.y;
+
+			const bottomRow = cloneImage(frameA);
+			paint(bottomRow, range(x0 + 1, x0 + 6), [y0 + 7]);
+			expect(identifyCell(bottomRow, 0, 0).type).toBe('empty');
+
+			const leftEdge = cloneImage(frameA);
+			paint(leftEdge, [x0, x0 + 1], range(y0 + 1, y0 + 7));
+			expect(identifyCell(leftEdge, 0, 0).type).toBe('empty');
+
+			// The same 2px-wide strip away from the edge is something in this cell.
+			const middle = cloneImage(frameA);
+			paint(middle, [x0 + 3, x0 + 4], range(y0 + 1, y0 + 7));
+			expect(identifyCell(middle, 0, 0).type).not.toBe('empty');
 		});
 	});
 

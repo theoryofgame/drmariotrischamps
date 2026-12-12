@@ -66,6 +66,43 @@ function sampleDominantColor(trimmedGrid) {
 // fewer bits to fast-changing content than to static, already-converged regions.
 const DEFAULT_MAX_DISTANCE = 12;
 
+// Content this thin (in reference px) along one axis, pressed against that axis's edge of the
+// cell, is a neighbor bleeding in, not something in this cell: every real tile (virus, pill
+// segment, clearing ring) is at least 6px in both directions. Seen on a real composite capture
+// relayed over Twitch: a pill rendered 1px high (the per-instance jitter templates.js
+// describes) put a 1px sliver of its top edge into the bottom row of the empty cell above it,
+// and the empty cell read as 'unknown' for as long as the pill stayed there.
+const MAX_EDGE_SLIVER = 2;
+
+function isEdgeSliver(grid) {
+	const h = grid.length;
+	const w = grid[0].length;
+	let top = h,
+		bottom = -1,
+		left = w,
+		right = -1;
+
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			if (!grid[y][x].lit) continue;
+			top = Math.min(top, y);
+			bottom = Math.max(bottom, y);
+			left = Math.min(left, x);
+			right = Math.max(right, x);
+		}
+	}
+
+	if (bottom < 0) return false;
+
+	const thinRows = bottom - top + 1 <= MAX_EDGE_SLIVER;
+	const thinCols = right - left + 1 <= MAX_EDGE_SLIVER;
+
+	return (
+		(thinRows && (top === 0 || bottom === h - 1)) ||
+		(thinCols && (left === 0 || right === w - 1))
+	);
+}
+
 // Core matcher, shared by identifyCell() (an 8x16 grid position inside the bottle) and
 // identifyNextPill() (a fixed screen position that isn't part of that grid at all -- the pill
 // held above Dr. Mario's head previewing what comes after the piece currently in play). Both
@@ -81,7 +118,7 @@ function identifyTile(image, tileX, tileY, options, extra) {
 	});
 	const trimmed = trimToContent(grid);
 
-	if (!trimmed) {
+	if (!trimmed || isEdgeSliver(grid)) {
 		return { type: 'empty', ...extra };
 	}
 

@@ -206,10 +206,20 @@ export function regionHealth(video, name, rect) {
 			return readSpeedDebug(image, local).value !== null;
 		case 'crowns':
 			return crownGridAlignment(image, local) >= CROWN_ALIGNMENT_HEALTHY;
-		default:
-			return digitsToValue(readNumberDebug(image, local)) !== null;
+		default: {
+			const value = digitsToValue(readNumberDebug(image, local));
+			// Dr. Mario scores only ever move in hundreds, so a TOP/SCORE whose last two digits
+			// aren't 00 is a region sitting a digit off, not a real read (seen on a real capture:
+			// 0047700 read as 477001).
+			if (SCORE_REGIONS.includes(name)) {
+				return value !== null && value % 100 === 0;
+			}
+			return value !== null;
+		}
 	}
 }
+
+const SCORE_REGIONS = ['top', 'score'];
 
 // How close to the single best raw score a candidate must be to count as "near-best" -- part of
 // the plateau bestOnGrid() then picks the middle of. Relative part for the bottle's wall score
@@ -403,15 +413,61 @@ function sameRect(a, b) {
 // keeps its seed instead: with nothing readable to align to -- e.g. the next-pill preview caught
 // blank mid-throw, measured drifting several pixels toward Dr. Mario's hat -- the search
 // optimizes noise, and the seed is the better guess. `snapped` says which regions moved.
+//
+// A candidate whose size strayed far from the seed's is rejected the same way, however well it
+// reads: a real seed's scale is off by a few percent at most (a sloppy bottle-anchored click is
+// ~3%), but the repeated edge passes in snapRegion() can keep growing a region with nothing real
+// to align to. Measured: the blank next-pill preview (level19_low_speed.png) grew ~45% wider and
+// drifted onto the yellow DR. MARIO logo, whose letters read as two pills.
+const MAX_SNAP_SIZE_CHANGE = 0.15;
+
+function plausibleSnap(seed, candidate) {
+	return (
+		Math.abs(candidate.w / seed.w - 1) <= MAX_SNAP_SIZE_CHANGE &&
+		Math.abs(candidate.h / seed.h - 1) <= MAX_SNAP_SIZE_CHANGE
+	);
+}
+
+// The bottle is snapped first, and every other region re-seeded from where it landed. A seed is
+// one click extrapolated across the whole screen (calibrationMath.js), so its scale error grows
+// with distance from the bottle: measured on real captures, a bottle click ~3.5% off in scale
+// put TOP/SCORE ~10px out, past what the search can reach, and on one capture SCORE snapped a
+// whole digit over and read "477001" for 0047700. The bottle itself snaps exactly from that
+// same click (its walls pin all four edges), so re-extrapolating from the snapped bottle is the
+// same seed with the click's error taken out.
+function reseedFrom(anchorSeed, anchorSnapped, seed) {
+	const sx = anchorSnapped.w / anchorSeed.w;
+	const sy = anchorSnapped.h / anchorSeed.h;
+
+	return {
+		x: anchorSnapped.x + (seed.x - anchorSeed.x) * sx,
+		y: anchorSnapped.y + (seed.y - anchorSeed.y) * sy,
+		w: seed.w * sx,
+		h: seed.h * sy,
+	};
+}
+
 export function snapAllRegions(video, seedRegions) {
 	const regions = {};
 	const health = {};
 	const snapped = {};
+	const seeds = { ...seedRegions };
 
-	for (const [name, seed] of Object.entries(seedRegions)) {
+	const anchor = Object.keys(seeds).find(
+		name => ALL_CALIBRATION_REGIONS[name].kind === 'field'
+	);
+	const order = anchor
+		? [anchor, ...Object.keys(seeds).filter(name => name !== anchor)]
+		: Object.keys(seeds);
+
+	for (const name of order) {
+		const seed = seeds[name];
 		const candidate = snapRegion(video, name, seed);
 
-		if (regionHealth(video, name, candidate)) {
+		if (
+			plausibleSnap(seed, candidate) &&
+			regionHealth(video, name, candidate)
+		) {
 			regions[name] = candidate;
 			health[name] = true;
 			snapped[name] = true;
@@ -420,9 +476,25 @@ export function snapAllRegions(video, seedRegions) {
 			health[name] = regionHealth(video, name, seed);
 			snapped[name] = false;
 		}
+
+		if (name === anchor && snapped[name]) {
+			for (const other of order) {
+				if (other !== anchor) {
+					seeds[other] = reseedFrom(seed, regions[name], seeds[other]);
+				}
+			}
+		}
 	}
 
-	return { regions, health, snapped };
+	// Callers iterate the result in the seed's own order.
+	const inSeedOrder = obj =>
+		Object.fromEntries(Object.keys(seedRegions).map(name => [name, obj[name]]));
+
+	return {
+		regions: inSeedOrder(regions),
+		health: inSeedOrder(health),
+		snapped: inSeedOrder(snapped),
+	};
 }
 
 // --- Shared UI helpers (producer.js, harness.js) -------------------------------------------

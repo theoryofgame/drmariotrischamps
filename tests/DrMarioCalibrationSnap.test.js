@@ -12,7 +12,10 @@ import {
 	describeSnapHealth,
 	liveRegionHealth,
 } from '../public/producer/drmario/calibrationSnap.js';
-import { deriveAllRegionsFromScreen } from '../public/producer/drmario/calibrationMath.js';
+import {
+	deriveAllRegionsFromScreen,
+	calibrationFromBottleRect,
+} from '../public/producer/drmario/calibrationMath.js';
 import { wallAlignmentScore } from '../public/producer/drmario/ScreenOCR.js';
 import {
 	scanBoard,
@@ -153,6 +156,27 @@ describe('Dr. Mario calibration auto-snap', () => {
 		expect(atSnap).toEqual(atTruth);
 	});
 
+	it('recovers the far panel regions from a bottle click ~3.5% off in scale', () => {
+		// Real captures: a bottle-anchored click this far off extrapolates TOP/SCORE (the far side
+		// of the screen from the bottle) ~10px out -- past the search's reach, and once a whole
+		// digit over. The bottle still snaps exactly, so the rest get re-seeded from it.
+		const bottle = {
+			x: (FIELD.x + 0.5) * VIDEO_SCALE.x,
+			y: (FIELD.y + 0.5) * VIDEO_SCALE.y,
+			w: FIELD.w * 0.965 * VIDEO_SCALE.x,
+			h: FIELD.h * 0.965 * VIDEO_SCALE.y,
+		};
+		const { health, atSeed, atSnap, atTruth } = snapAndRead(
+			'level05_hi_speed.png',
+			{},
+			deriveAllRegionsFromScreen(calibrationFromBottleRect(bottle))
+		);
+
+		expect(atSeed.top).not.toEqual(atTruth.top);
+		expect(health).toEqual(ALL_HEALTHY);
+		expect(atSnap).toEqual(atTruth);
+	});
+
 	it('recovers the field exactly when its seed height is ~4px too big', () => {
 		// From a real bottle-anchored click in the producer page (each corner a couple of reference
 		// pixels off, extrapolated out to the field's margin): top ~2.6px high, bottom ~1.6px low.
@@ -226,7 +250,14 @@ describe('Dr. Mario calibration auto-snap', () => {
 
 		expect(snapped.next_pill).toBe(false);
 		expect(health.next_pill).toBe(false);
-		expect(regions.next_pill).toEqual(seed.next_pill);
+		// It keeps its seed -- re-extrapolated from the snapped bottle, which takes the sloppy
+		// click's error out, so it lands within a reference pixel of the true position anyway.
+		const truth = deriveAllRegionsFromScreen(TRUE_SCREEN).next_pill;
+		expect(Math.abs(regions.next_pill.x - truth.x)).toBeLessThan(VIDEO_SCALE.x);
+		expect(Math.abs(regions.next_pill.y - truth.y)).toBeLessThan(VIDEO_SCALE.y);
+		expect(Math.abs(regions.next_pill.x - seed.next_pill.x)).toBeGreaterThan(
+			VIDEO_SCALE.x
+		);
 		// ...without holding back every other region.
 		expect(health.field && health.top && health.speed).toBe(true);
 	});
