@@ -97,6 +97,7 @@
 				gap: 6px;
 			}
 
+			/* Top strip: LVL/VIR/next-pill/SPD/TIME, the same boxes as drmario_speed.html. */
 			.top-strip {
 				display: flex;
 				background: #fff;
@@ -255,6 +256,10 @@
 
 					<div class="player-column">
 						<div class="top-strip">
+							<div class="strip-box">
+								<span class="strip-label">LVL</span>
+								<span class="strip-value" id="lvl">?</span>
+							</div>
 							<div class="strip-box">
 								<span class="strip-label">VIR</span>
 								<span class="strip-value" id="vir">?</span>
@@ -634,6 +639,7 @@
 					data.speed,
 					piecesEnteredThisRound
 				);
+				document.getElementById('lvl').textContent = data.level ?? '?';
 				document.getElementById('vir').textContent = data.virus ?? '?';
 				document.getElementById('spd').textContent = internalSpeed ?? '?';
 
