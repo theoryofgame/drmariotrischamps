@@ -475,6 +475,8 @@ export default function init(server, wss) {
 		// synchronize session token if needed
 		await middlewares.checkToken(request, {});
 
+		if (ws.readyState !== 1) return;
+
 		const connection = new Connection(user, ws, request.nc_url.searchParams);
 
 		let m; // for url matching (if needed below)
@@ -524,6 +526,7 @@ export default function init(server, wss) {
 				const target_user = await UserDAO.getUserByLogin(
 					request.tetris.producer.target_user_login
 				);
+				if (ws.readyState !== 1) return;
 				user.setProducerConnection(connection, {
 					match: true,
 					target_user,
@@ -551,6 +554,8 @@ export default function init(server, wss) {
 			});
 		} else if ((m = pathname.match(/^\/ws\/room\/u\/([a-z0-9_-]+)\//))) {
 			const target_user = await UserDAO.getUserByLogin(m[1]);
+
+			if (ws.readyState !== 1) return;
 
 			console.log(
 				`Retrieved target user (from ${m[1]}) ${target_user.id} ${target_user.login}`
@@ -601,6 +606,10 @@ export default function init(server, wss) {
 					console.log(
 						`MatchRoom: ${target_user.login}: View connected, owned by ${user.login}`
 					);
+					const layout_id = pathname.split('/')[6];
+					if (layout_id && layouts[layout_id]) {
+						connection.meta._layout = layout_id;
+					}
 					// TODO: this view should not take over video feed!
 					target_user.getHostRoom().addView(connection, false);
 					break;

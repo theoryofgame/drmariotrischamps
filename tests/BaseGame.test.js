@@ -1,5 +1,7 @@
 import BaseGame from '../public/views/BaseGame.js';
+import Board from '../public/views/Board.js';
 import BinaryFrame from '../public/js/BinaryFrame.js';
+import { GAME_MODE_STATE, PLAY_STATE } from '../public/js/MemoryFrame.js';
 
 describe('BaseGame', () => {
 	let game;
@@ -144,5 +146,127 @@ describe('BaseGame', () => {
 		game.setFrame(deadFrame);
 
 		expect(game.over).toBe(true);
+	});
+
+	it('uses pure locked stack from frame.memory.field when Board evaluates piece events', () => {
+		const stackWithTopRowsAndOverhang = Array(200).fill(0);
+		// Put a locked block in row 0 col 9, and leave row 1 empty, plus blocks at row 19
+		stackWithTopRowsAndOverhang[9] = 1;
+		stackWithTopRowsAndOverhang.fill(1, 190, 200);
+
+		const ocrBoard = new Board(stackWithTopRowsAndOverhang);
+		expect(ocrBoard.stats.top_idx).toBe(19); // OCR heuristic stops at empty row 18
+
+		const pureBoard = new Board(stackWithTopRowsAndOverhang, {
+			isPureStack: true,
+		});
+		expect(pureBoard.stats.top_idx).toBe(0);
+		expect(pureBoard.getField()[9]).toBe(1);
+
+		const initFrame = {
+			gameid: 1,
+			ctime: 1000,
+			game_type: BinaryFrame.GAME_TYPE.CLASSIC,
+			level: 18,
+			lines: 0,
+			score: 0,
+			T: 0,
+			preview: 'O',
+			cur_piece: 'T',
+			field: stackWithTopRowsAndOverhang,
+			memory: {
+				field: Uint8Array.from(stackWithTopRowsAndOverhang),
+			},
+		};
+
+		const pieceFrame = {
+			...initFrame,
+			ctime: 1016,
+			T: 1,
+		};
+
+		game.setFrame(initFrame);
+		game.setFrame(pieceFrame);
+		game.setFrame({ ...pieceFrame, ctime: 1033 });
+		expect(game.pieces).toHaveLength(1);
+		expect(game.pieces[0].board.top_idx).toBe(0);
+		expect(game.pieces[0].field[9]).toBe(1);
+	});
+
+	it('ends immediately on V5 CURTAIN/GAME_OVER and ignores subsequent menu-wipe ACTIVE frame', () => {
+		const validFrames = [];
+		game.onValidFrame = f => validFrames.push(f);
+
+		const makeFrame = (ctime, memoryOverrides, field = Array(200).fill(0)) => ({
+			gameid: 1,
+			ctime,
+			game_type: BinaryFrame.GAME_TYPE.CLASSIC,
+			level: 18,
+			lines: 0,
+			score: 1000,
+			T: 1,
+			preview: 'O',
+			cur_piece: 'T',
+			field,
+			memory: {
+				gameModeState: GAME_MODE_STATE.PLAYING,
+				playState: PLAY_STATE.ACTIVE,
+				field: Uint8Array.from(field),
+				...memoryOverrides,
+			},
+		});
+
+		game.setFrame(makeFrame(1000, {}));
+		expect(game.over).toBe(false);
+
+		// Top-out before any curtain row is drawn (qualFlag=0 / early Start press)
+		game.setFrame(
+			makeFrame(1016, {
+				gameModeState: GAME_MODE_STATE.GAME_OVER,
+				playState: PLAY_STATE.CURTAIN,
+			})
+		);
+		expect(game.over).toBe(true);
+		const framesAtGameOver = validFrames.length;
+
+		// Next frame: handlegameover.asm sets playState=1 (ACTIVE) and wipes $0400 before changing gameMode
+		game.setFrame(
+			makeFrame(1033, {
+				gameModeState: GAME_MODE_STATE.GAME_OVER,
+				playState: PLAY_STATE.ACTIVE,
+			})
+		);
+		expect(validFrames).toHaveLength(framesAtGameOver);
+	});
+
+	it('does not throw in _recordLineClearEvent when pieces array is empty after mid-game restart', () => {
+		game.setFrame({
+			gameid: 50,
+			ctime: 1000,
+			game_type: BinaryFrame.GAME_TYPE.CLASSIC,
+			level: 18,
+			lines: 40,
+			score: 200000,
+			preview: null,
+			field: Array(200).fill(0),
+		});
+
+		const clearFrame = {
+			gameid: 50,
+			ctime: 1050,
+			game_type: BinaryFrame.GAME_TYPE.CLASSIC,
+			level: 18,
+			lines: 44,
+			score: 222800,
+			preview: null,
+			field: Array(200).fill(0),
+		};
+
+		expect(game.pieces).toHaveLength(0);
+		expect(() => {
+			game.setFrame(clearFrame);
+			game.setFrame({ ...clearFrame, ctime: 1066 });
+		}).not.toThrow();
+		expect(game.clears).toHaveLength(1);
 	});
 });

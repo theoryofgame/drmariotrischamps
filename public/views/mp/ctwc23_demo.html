@@ -1235,55 +1235,77 @@
 				}, CYCLE_TDIFF * 1000);
 			}
 
-			const competition = new Competition(players);
-
-			competition.API.setMatch = function (match_idx) {
+			function setMatch(match_idx) {
 				if (match_idx !== 0 && match_idx !== 1) {
 					document.querySelectorAll('.match').forEach(match_node => {
 						match_node.classList.add('small');
 						match_node.style.display = null;
 					});
 
+					players.forEach(player => player.unmute());
+
 					return;
 				}
 
 				let show_match, hide_match;
+				let show_players, hide_players;
 
 				if (match_idx === 0) {
 					show_match = document.querySelector('#match1');
 					hide_match = document.querySelector('#match2');
+					show_players = players.slice(0, 2);
+					hide_players = players.slice(2, 4);
 				} else {
 					show_match = document.querySelector('#match2');
 					hide_match = document.querySelector('#match1');
+					show_players = players.slice(2, 4);
+					hide_players = players.slice(0, 2);
 				}
 
 				show_match.classList.remove('small');
 
 				hide_match.style.display = 'none';
 				show_match.style.display = null;
-			};
 
-			competition.API.showProfileCard = function (visible, match_idx) {
-				const match_players = players.slice(2 * match_idx, 2 * match_idx + 2);
+				hide_players.forEach(player => player.mute());
+				show_players.forEach(player => player.unmute());
+			}
 
-				match_players.forEach(player => player.showProfileCard(visible));
-			};
+			const match_value = QueryString.get('match');
+			const is_match_locked = /^([01]|both)$/.test(match_value);
 
-			competition.API.setWinner = function (player_idx) {
-				const match_idx = player_idx < 2 ? 0 : 1;
-				const match_players = players.slice(2 * match_idx, 2 * match_idx + 2);
+			const competition = new Competition(players, {
+				setMatch: is_match_locked ? () => {} : setMatch,
+				showProfileCard: function (visible, match_idx) {
+					const match_players = players.slice(2 * match_idx, 2 * match_idx + 2);
 
-				const winner = players[player_idx];
-				const loser = match_players.find(player => player !== winner);
+					match_players.forEach(player => player.showProfileCard(visible));
+				},
+				setWinner: function (player_idx) {
+					const match_idx = player_idx < 2 ? 0 : 1;
+					const match_players = players.slice(2 * match_idx, 2 * match_idx + 2);
 
-				loser.showLoserFrame();
-				winner.playWinnerAnimation();
-			};
+					const winner = players[player_idx];
+					const loser = match_players.find(player => player !== winner);
 
-			competition.API._repaintVictories = function (player_idx) {
-				const player = players[player_idx];
-				player.dom.wins.textContent = this.victories[player_idx];
-			};
+					loser.showLoserFrame();
+					winner.playWinnerAnimation();
+				},
+				_repaintVictories: function (player_idx) {
+					const player = players[player_idx];
+					player.dom.wins.textContent = this.victories[player_idx];
+				},
+				showRunways: () => {
+					players.forEach(player => {
+						player.dom.runways_box.classList.add('visible');
+					});
+				},
+				hideRunways: () => {
+					players.forEach(player => {
+						player.dom.runways_box.classList.remove('visible');
+					});
+				},
+			});
 
 			for (let player_idx = 0; player_idx < players.length; player_idx += 2) {
 				const match_players = players.slice(player_idx, player_idx + 2);
@@ -1297,34 +1319,17 @@
 				});
 			}
 
-			const match_value = QueryString.get('match');
-
-			if (/^([01]|both)$/.test(match_value)) {
-				// show the requested view
-				competition.API.setMatch(
-					match_value == 'both' ? null : parseInt(match_value, 10)
-				);
-				// and then lock the view by disabling changes
-				competition.API.setMatch = () => {};
+			if (is_match_locked) {
+				// show the requested view (API.setMatch is locked to a no-op)
+				setMatch(match_value == 'both' ? null : parseInt(match_value, 10));
 			} else {
 				// Layout starts 1 match view
-				competition.API.setMatch(0);
+				setMatch(0);
 			}
 
 			// expose API into window for debugging
 			window._players = players;
 			window._NTC_API = competition.API;
-
-			window._NTC_API.showRunways = () => {
-				players.forEach(player => {
-					player.dom.runways_box.classList.add('visible');
-				});
-			};
-			window._NTC_API.hideRunways = () => {
-				players.forEach(player => {
-					player.dom.runways_box.classList.remove('visible');
-				});
-			};
 		</script>
 	</body>
 </html>

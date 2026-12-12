@@ -1,6 +1,7 @@
 // Minimum amount of game tracking to do server side to be able to report games
 import ArrayView from './ArrayView.js';
 import BinaryFrame from '../js/BinaryFrame.js';
+import { GAME_MODE_STATE, PLAY_STATE } from '../js/MemoryFrame.js';
 import Board from './Board.js';
 import { peek } from './utils.js';
 import {
@@ -186,6 +187,12 @@ export default class BaseGame {
 					this.curtain_falling = false;
 					this.onCurtainDown();
 				}
+			} else if (
+				frame.memory?.playState === PLAY_STATE.CURTAIN ||
+				frame.memory?.gameModeState === GAME_MODE_STATE.GAME_OVER
+			) {
+				this.no_curtain_top_out = true;
+				this.end();
 			} else if (this._isNoCurtainTopOut(frame)) {
 				this.no_curtain_top_out = true;
 				this.end();
@@ -436,14 +443,14 @@ export default class BaseGame {
 	}
 
 	_isRowFull(field, rowIdx = 0) {
-		for (let colIdx = 10; colIdx--; ) {
+		for (let colIdx = 10; colIdx--;) {
 			if (!field[rowIdx * 10 + colIdx]) return false;
 		}
 		return true;
 	}
 
 	_isRowEmpty(field, rowIdx) {
-		for (let colIdx = 10; colIdx--; ) {
+		for (let colIdx = 10; colIdx--;) {
 			if (field[rowIdx * 10 + colIdx]) return false;
 		}
 		return true;
@@ -696,7 +703,10 @@ export default class BaseGame {
 
 		// record the fact that the last piece caused a clear event
 		// warning: this assume order; score/clear events MUST ALWAYS BE processed before checking pieces
-		peek(this.pieces).clear = evt;
+		const lastPiece = peek(this.pieces);
+		if (lastPiece) {
+			lastPiece.clear = evt;
+		}
 	}
 
 	_checkPiece(data) {
@@ -970,7 +980,9 @@ export default class BaseGame {
 	}
 
 	_recordPieceEvent(piece, data) {
-		const board = new Board(data.field);
+		const board = data.memory?.field
+			? new Board(data.memory.field, { isPureStack: true })
+			: new Board(data.field);
 		const evt = {
 			piece,
 			in_drought: this.data.i_droughts.cur >= DROUGHT_PANIC_THRESHOLD,

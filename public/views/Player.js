@@ -199,6 +199,7 @@ const DEFAULT_OPTIONS = {
 	),
 	sound: QueryString.get('sound') !== '0',
 	stereo: 0, // [-1, 1] representing left:-1 to right:1
+	volume: 1, // [0, 1]
 	reliable_field: 1,
 	draw_field: 1,
 	avatar: QueryString.get('avatar') !== '0',
@@ -279,6 +280,8 @@ export default class Player extends EventTarget {
 		};
 
 		this.hide_profile_card_on_next_game = false;
+		this.muted = !!this.options.muted;
+		this.volume = clamp(this.options.volume, 0, 1);
 
 		const styles = getComputedStyle(this.dom.field);
 		const field_width = css_size(styles.width);
@@ -495,6 +498,10 @@ export default class Player extends EventTarget {
 		this.setupSounds();
 		this.panSounds(this.options.stereo);
 
+		if (this.muted) {
+			this.mute();
+		}
+
 		if (this.options.srabbit) {
 			this.options.srabbit_input_timeline =
 				STACKRABBIT_INPUT_TIMELINES[this.options.srabbit_input_speed];
@@ -556,7 +563,9 @@ export default class Player extends EventTarget {
 		Object.entries(SOUNDS).forEach(([sound, { source, gain }]) => {
 			const audio = new Audio(source);
 			const track = AUDIO_CONTEXT.createMediaElementSource(audio);
-			const gainNode = new GainNode(AUDIO_CONTEXT, { gain });
+			const gainNode = new GainNode(AUDIO_CONTEXT, {
+				gain: gain * this.volume,
+			});
 			const stereoNode = new StereoPannerNode(AUDIO_CONTEXT, {
 				pan: this.options.stereo,
 			});
@@ -566,24 +575,70 @@ export default class Player extends EventTarget {
 				.connect(stereoNode)
 				.connect(AUDIO_CONTEXT.destination);
 
-			this.sounds[sound] = () => {
+			const soundFn = () => {
+				if (this.muted) return;
+
 				if (AUDIO_CONTEXT.state === 'suspended') {
 					AUDIO_CONTEXT.resume();
 				}
 
-				audio.play();
+				audio.currentTime = 0;
+				audio.play().catch(() => {});
 			};
 
-			this.sounds[sound].pan = stereoNode.pan;
+			soundFn.audio = audio;
+			soundFn.track = track;
+			soundFn.gain = gain;
+			soundFn.gainNode = gainNode;
+			soundFn.stereoNode = stereoNode;
+			soundFn.pan = stereoNode.pan;
+
+			this.sounds[sound] = soundFn;
+		});
+	}
+
+	mute() {
+		this.muted = true;
+		Object.values(this.sounds).forEach(soundFn => {
+			soundFn.gainNode.gain.value = 0;
+			soundFn.gainNode.gain.setValueAtTime(0, AUDIO_CONTEXT.currentTime);
+		});
+	}
+
+	unmute() {
+		this.muted = false;
+		Object.values(this.sounds).forEach(soundFn => {
+			const targetGain = soundFn.gain * this.volume;
+			soundFn.gainNode.gain.value = targetGain;
+			soundFn.gainNode.gain.setValueAtTime(
+				targetGain,
+				AUDIO_CONTEXT.currentTime
+			);
+		});
+	}
+
+	setVolume(volume) {
+		this.volume = clamp(volume, 0, 1);
+
+		if (this.muted) return;
+
+		Object.values(this.sounds).forEach(soundFn => {
+			const targetGain = soundFn.gain * this.volume;
+			soundFn.gainNode.gain.value = targetGain;
+			soundFn.gainNode.gain.setValueAtTime(
+				targetGain,
+				AUDIO_CONTEXT.currentTime
+			);
 		});
 	}
 
 	panSounds(stereoValue) {
 		this.options.stereo = stereoValue = clamp(stereoValue, -1, 1);
 
-		Object.values(this.sounds).forEach(soundFunction =>
-			soundFunction.pan.setValueAtTime(stereoValue, 0)
-		);
+		Object.values(this.sounds).forEach(soundFunction => {
+			soundFunction.pan.value = stereoValue;
+			soundFunction.pan.setValueAtTime(stereoValue, AUDIO_CONTEXT.currentTime);
+		});
 	}
 
 	setHideProfileCardOnNextGame(do_hide) {
@@ -682,6 +737,14 @@ export default class Player extends EventTarget {
 		}
 	}
 
+	showCurtain() {
+		this._showCurtain();
+	}
+
+	hideCurtain() {
+		this._hideCurtain();
+	}
+
 	_showCurtain() {
 		if (!this.has_curtain) return;
 
@@ -774,6 +837,7 @@ export default class Player extends EventTarget {
 	}
 
 	setReady(ready) {
+		this._last_v5_ready = Boolean(ready);
 		if (this.count_down_timer) return; // player ready state has less priority than count down
 
 		if (ready) {
@@ -785,8 +849,6 @@ export default class Player extends EventTarget {
 
 	startCountDown(seconds = 5) {
 		this.count_down_timer = clearTimeout(this.count_down_timer);
-		this.only_show_admin_started_game = true;
-		this.admin_only_pending_game = true;
 
 		const showRemainingTime = () => {
 			this.showCompMessage(seconds || '', true, 1000);
@@ -910,7 +972,7 @@ export default class Player extends EventTarget {
 			step();
 		}
 
-		if (this.options.sound) {
+		if (this.options.sound && !this.muted) {
 			this.sounds.tetris();
 		}
 
@@ -924,6 +986,7 @@ export default class Player extends EventTarget {
 
 	// to be invoked when player id changes
 	_playerReset(id) {
+		this._last_v5_ready = null;
 		this._gameReset();
 		this._resetFrameBuffer();
 		this.setPeerId();
@@ -1211,6 +1274,17 @@ export default class Player extends EventTarget {
 		} else {
 			this.game.setFrame(data);
 		}
+
+		if (data?.version === 5 && data.memory) {
+			const isReady = Boolean(data.memory.is_ready);
+			if (
+				this._last_v5_ready !== isReady &&
+				(this._last_v5_ready !== null || isReady)
+			) {
+				this.setReady(isReady);
+			}
+			this._last_v5_ready = isReady;
+		}
 	}
 
 	_renderNewGame(frame) {
@@ -1237,6 +1311,7 @@ export default class Player extends EventTarget {
 			this._renderLevel(last_frame);
 			this._renderLines(last_frame);
 			this._renderPiece(last_frame);
+			this._renderValidFrame(last_frame);
 		}
 	}
 
@@ -1688,7 +1763,7 @@ export default class Player extends EventTarget {
 
 		ctx.fillStyle = 'grey'; // '#686868';
 
-		for (let idx = max_pixels; idx--; ) {
+		for (let idx = max_pixels; idx--;) {
 			ctx.fillRect(idx * (pixel_size + 1), pos_y, pixel_size, pixel_size);
 		}
 
@@ -1700,7 +1775,7 @@ export default class Player extends EventTarget {
 		let to_draw = clear_events.slice(-1 * max_pixels),
 			len = to_draw.length;
 
-		for (let idx = len; idx--; ) {
+		for (let idx = len; idx--;) {
 			const { cleared, tetris_rate } = to_draw[idx];
 			const color = LINES[cleared] ? LINES[cleared].color : 'grey';
 

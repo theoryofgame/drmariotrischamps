@@ -1,7 +1,21 @@
-import { MarcFile, parseBPSFile } from '/emu/bps.js';
-import { address_maps, getDataAddresses } from '/emu/addresses.js';
+import {
+	bytesToBase64,
+	base64ToBytes,
+	loadStoredTetrisRom,
+	saveStoredTetrisRom,
+	clearStoredTetrisRom,
+	fetchAndApplyBpsPatch,
+	pickRomFile,
+} from '/js/NesRom.js';
+import {
+	address_maps,
+	EMU_CAPTURE_FIELDS,
+	getDataAddresses,
+	decodeMemoryValues,
+} from '/emu/addresses.js';
 import Connection from '/js/connection.js';
 import BinaryFrame from '/js/BinaryFrame.js';
+import { isSameV5Frame } from '/js/MemoryFrame.js';
 import EDGameTracker from '/producer/EDGameTracker.js';
 
 // ========== Global Application State ==========
@@ -39,8 +53,8 @@ let g_trouble_detector = {
 let g_increase_frameskip_threshold = 0.01; // percent of missed samples
 let g_decrease_frameskip_headroom = 1.5; // percent of the time taken to render one frame
 
-let g_gymFile = null;
-let g_gym_addresses = getDataAddresses(address_maps.gym6);
+let g_gymRomBytes = null;
+let g_gym_addresses = getDataAddresses(address_maps.gym6, EMU_CAPTURE_FIELDS);
 
 const g_connection = new Connection();
 const g_edGameTracker = new EDGameTracker();
@@ -94,25 +108,34 @@ g_edGameTracker.addEventListener('frame', ({ detail: data }) => {
 	if (!data) return;
 
 	// 6. transmit frame to NTC server if necessary
-	check_equal: do {
-		for (let key in data) {
-			if (key[0] === '_') continue;
-			if (key === 'ctime') continue;
-			if (key === 'field') {
-				if (!data.field.every((v, i) => last_frame.field[i] === v)) {
+	if (data.version === 5 && data.memory) {
+		if (
+			isSameV5Frame(data, last_frame) &&
+			data.ctime - last_frame.ctime < 1000
+		) {
+			return;
+		}
+	} else {
+		check_equal: do {
+			for (let key in data) {
+				if (key[0] === '_') continue;
+				if (key === 'ctime') continue;
+				if (key === 'field') {
+					if (!data.field.every((v, i) => last_frame.field[i] === v)) {
+						break check_equal;
+					}
+				} else if (data[key] != last_frame[key]) {
 					break check_equal;
 				}
-			} else if (data[key] != last_frame[key]) {
-				break check_equal;
 			}
-		}
 
-		// all fields equal, do a sanity check on time
-		if (data.ctime - last_frame.ctime >= 1000) break; // max 1fps heartbeat
+			// all fields equal, do a sanity check on time
+			if (data.ctime - last_frame.ctime >= 1000) break; // max 1fps heartbeat
 
-		// no need to send frame
-		return;
-	} while (false);
+			// no need to send frame
+			return;
+		} while (false);
+	}
 
 	last_frame = data;
 	g_connection.send(BinaryFrame.encode(data));
@@ -128,15 +151,6 @@ for (let i = 0; i < g_total_buffers; i++) {
 // ========== Worker Setup and Utility ==========
 
 let worker;
-
-// the base64 functions below cannot handle very large payloads, but for nes roms and sram, they will do just fine
-function bytesToBase64(bytes) {
-	return btoa(String.fromCharCode(...bytes));
-}
-
-function base64ToBytes(str) {
-	return Uint8Array.from(atob(str), c => c.charCodeAt(0));
-}
 
 function rpc(task, args) {
 	return new Promise((resolve, reject) => {
@@ -194,7 +208,13 @@ function startWorker() {
 				g_rendered_frames.shift(); // and throw it away
 			}
 
-			g_edGameTracker.processFrame(e.data.mem_values);
+			g_edGameTracker.processFrame(
+				decodeMemoryValues(
+					e.data.mem_values,
+					address_maps.gym6,
+					EMU_CAPTURE_FIELDS
+				)
+			);
 		}
 
 		if (e.data.type == 'reportPerformance') {
@@ -404,7 +424,7 @@ async function onready() {
 	window.setInterval(save_sram_periodically, 10000);
 
 	// load gym
-	load_cartridge(g_gymFile._u8array);
+	load_cartridge(g_gymRomBytes);
 }
 
 function init_main_ui_events() {
@@ -745,55 +765,15 @@ function display_banner(cartridge_name) {
 
 // ========== NTC rom management ==========
 
-function showOpenFilePickerPolyfill(options) {
-	return new Promise(resolve => {
-		const input = document.createElement('input');
-		input.type = 'file';
-		input.multiple = options.multiple;
-		if (options.types) {
-			input.accept = options.types
-				.map(type => type.accept)
-				.flatMap(inst => Object.keys(inst).flatMap(key => inst[key]))
-				.join(',');
-		}
-
-		// See https://stackoverflow.com/questions/47664777/javascript-file-input-onchange-not-working-ios-safari-only
-		input.style.position = 'fixed';
-		input.style.top = '-100000px';
-		input.style.left = '-100000px';
-		document.body.appendChild(input);
-
-		input.addEventListener('change', () => {
-			resolve(
-				[...input.files].map(file => {
-					return {
-						getFile: async () =>
-							new Promise(resolve => {
-								resolve(file);
-							}),
-					};
-				})
-			);
-		});
-
-		input.click();
-	});
-}
-
-if (typeof window.showOpenFilePicker !== 'function') {
-	window.showOpenFilePicker = showOpenFilePickerPolyfill;
-}
-
 const patch_url = '/emu/TetrisGYM-6.0.0.bps';
-
-let emulator;
+let g_setup_initialized = false;
 
 function initFirstTime() {
 	// Make the user to perform the only action that matters at this point: selecting the tetris rom
 	// Hide controls and banners
 	hideAllTabs();
 	document.querySelector('#fps-counter').style.display = 'none';
-	document.querySelector('.banner.active').classList.remove('active');
+	document.querySelector('.banner.active')?.classList.remove('active');
 
 	// show just the menu element we want
 	document.querySelector(
@@ -805,37 +785,49 @@ function initFirstTime() {
 
 	switchToTab('setup');
 
+	if (g_setup_initialized) return;
+	g_setup_initialized = true;
+
 	const button = document.querySelector('#setup button');
 
 	button.addEventListener('click', async () => {
-		document.querySelector('#setup .error').innerHTML = '&nbsp;';
+		const error = document.querySelector('#setup .error');
+		error.innerHTML = '&nbsp;';
 
-		const [fileHandle] = await showOpenFilePicker({
-			multiple: false,
-		});
-		const file = await fileHandle.getFile();
-		const content = new Uint8Array(await file.arrayBuffer());
+		let picked;
+		try {
+			picked = await pickRomFile();
+		} catch (err) {
+			error.textContent = `Could not open ROM file: ${err.message}`;
+			return;
+		}
+		if (!picked) return;
 
-		patchVanillaRomAndStart(content);
+		patchVanillaRomAndStart(picked.bytes);
 	});
 }
 
-async function patchVanillaRomAndStart(romContent) {
-	// fetch patch - store patch in local storage?
-	const response = await fetch(patch_url);
-	const patchContent = await response.arrayBuffer();
-
-	const romFile = new MarcFile(romContent);
-	const patchFile = new MarcFile(patchContent);
-
-	const bps = parseBPSFile(patchFile);
-
+async function patchVanillaRomAndStart(
+	romContent,
+	{ fromStorage = false } = {}
+) {
 	try {
-		g_gymFile = bps.apply(romFile, true);
+		g_gymRomBytes = await fetchAndApplyBpsPatch(romContent, patch_url);
 	} catch (err) {
+		const isCrcMismatch =
+			err.code === 'CRC_MISMATCH' || err.message === 'error_crc_input';
+
+		if (fromStorage && isCrcMismatch) {
+			clearStoredTetrisRom();
+		}
+
+		if (!g_setup_initialized) {
+			initFirstTime();
+		}
+
 		const error = document.querySelector('#setup .error');
 
-		if (err.message === 'error_crc_input') {
+		if (isCrcMismatch) {
 			error.textContent = 'Checksum does not match, invalid rom provided.';
 		} else {
 			error.textContent = `Unexpected patch error: ${err.message}`;
@@ -845,14 +837,7 @@ async function patchVanillaRomAndStart(romContent) {
 	}
 
 	// if we reach here, patching is OK, attempt to save the rom, but ignore if unable to
-	try {
-		localStorage.setItem('tetris.nes', bytesToBase64(romContent));
-	} catch (err) {
-		console.warn(
-			`Unable to save tetris rom to local storage. You will need to provide the rom again if you refresh.`,
-			err
-		);
-	}
+	saveStoredTetrisRom(romContent);
 
 	document.querySelector('.setup').remove();
 
@@ -867,11 +852,11 @@ async function patchVanillaRomAndStart(romContent) {
 function run() {
 	init_main_ui_events();
 
-	const encoded64VanillaRomContent = localStorage.getItem('tetris.nes');
-	if (!encoded64VanillaRomContent) {
+	const vanillaRomBytes = loadStoredTetrisRom();
+	if (!vanillaRomBytes) {
 		initFirstTime();
 	} else {
-		patchVanillaRomAndStart(base64ToBytes(encoded64VanillaRomContent));
+		patchVanillaRomAndStart(vanillaRomBytes, { fromStorage: true });
 	}
 }
 

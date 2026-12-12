@@ -1,5 +1,10 @@
 // Minimum amount of game tracking to do server side to be able to report games
 import BinaryFrame from '../public/js/BinaryFrame.js';
+import {
+	GAME_MODE_STATE,
+	MemoryFrameProjector,
+	PLAY_STATE,
+} from '../public/js/MemoryFrame.js';
 import ScoreDAO from '../daos/ScoreDAO.js';
 import { ulid } from 'ulid';
 
@@ -25,7 +30,9 @@ class Game {
 		this.frame_count = 0;
 		this.data = null;
 		this.over = false;
+		this.top_out = false;
 		this.num_frames = 0;
+		this.memory_projector = new MemoryFrameProjector();
 
 		this.save_frame = config.get('game.save_frames');
 
@@ -41,6 +48,17 @@ class Game {
 
 			// Set up a streaming upload system to S3
 			this.frame_stream = zlib.createGzip();
+			const disableFrameSaving = (label, err) => {
+				console.log(`${label} ${this.frame_file}: ${err.message}`);
+				this.save_frame = false;
+				this.frame_file = '';
+				if (!this.frame_stream.destroyed) {
+					this.frame_stream.destroy();
+				}
+			};
+			this.frame_stream.on('error', err =>
+				disableFrameSaving('Unable to compress game file', err)
+			);
 
 			if (config.get('game.frames_bucket')) {
 				const upload = new Upload({
@@ -68,9 +86,17 @@ class Game {
 				);
 			} else if (!config.get('server.is_public')) {
 				// Saving on local filesystem
-
-				fs.mkdirSync(dir, { recursive: true }); // sync action is no good! Can we do without the sync? 😰
-				this.frame_stream.pipe(fs.createWriteStream(path.join(dir, file)));
+				try {
+					fs.mkdirSync(dir, { recursive: true }); // sync action is no good! Can we do without the sync? 😰
+					const file_stream = fs.createWriteStream(path.join(dir, file));
+					file_stream.on('error', err => {
+						this.frame_stream.unpipe(file_stream);
+						disableFrameSaving('Unable to write game file', err);
+					});
+					this.frame_stream.pipe(file_stream);
+				} catch (err) {
+					disableFrameSaving('Unable to write game file', err);
+				}
 			}
 		}
 	}
@@ -86,7 +112,9 @@ class Game {
 	}
 
 	setFrame(frame) {
-		const data = BinaryFrame.parse(frame);
+		const parsed = BinaryFrame.parse(frame);
+		const data =
+			parsed.version === 5 ? this.memory_projector.project(parsed) : parsed;
 
 		if (data.score === null || data.lines === null || data.level === null) {
 			// not in game
@@ -154,6 +182,8 @@ class Game {
 		} else {
 			if (data.score === 999999) {
 				this.pending_score = data.lines != this.data.lines;
+			} else if (data.score >= 1600000) {
+				this.pending_score = data.score != this.data.score;
 			} else {
 				const high_score = this.data.score / 1600000;
 
@@ -232,16 +262,33 @@ class Game {
 			}
 		}
 
+		// Mark top_out as soon as row 0 fills so competition views can lock early
+		// without cutting off S3 curtain-fall recording.
+		if (!this.top_out && this._isRowFull(data.field, 0)) {
+			this.top_out = true;
+		}
+
 		// Check board for gameover event (curtain has fallen)
-		if (cur_num_blocks >= 200) {
+		if (
+			cur_num_blocks >= 200 ||
+			data.memory?.playState === PLAY_STATE.CURTAIN ||
+			data.memory?.gameModeState === GAME_MODE_STATE.GAME_OVER
+		) {
 			this.end();
 		} else if (this._isNoCurtainTopOut(data)) {
 			this.end();
 		}
 	}
 
+	_isRowFull(field, rowIdx = 0) {
+		for (let colIdx = 10; colIdx--;) {
+			if (!field[rowIdx * 10 + colIdx]) return false;
+		}
+		return true;
+	}
+
 	_isRowEmpty(field, rowIdx) {
-		for (let colIdx = 10; colIdx--; ) {
+		for (let colIdx = 10; colIdx--;) {
 			if (field[rowIdx * 10 + colIdx]) return false;
 		}
 		return true;
@@ -290,6 +337,7 @@ class Game {
 
 	_doGameOver() {
 		this.over = true;
+		this.top_out = true;
 		this.end_ts = Date.now();
 
 		if (this.save_frame) {
@@ -368,7 +416,7 @@ class Game {
 		if (data.score === 999999 && this.data.score + line_score >= 999999) {
 			// Compute score beyond maxout
 			this.data.score += line_score;
-		} else if (data.score < this.data.score) {
+		} else if (data.score < this.data.score && data.score < 1600000) {
 			const num_wraps = Math.floor((this.data.score + line_score) / 1600000);
 
 			if (num_wraps >= 1) {
