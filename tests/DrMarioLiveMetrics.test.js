@@ -300,6 +300,25 @@ describe('LiveMetrics', () => {
 			expect(snapshot.saltRows).toBe(0);
 			expect(snapshot.saltSeconds).toBe(0);
 		});
+
+		it('starts a fresh run at the next level even after a stage_clear, so idle time before it is not counted', () => {
+			stats = new LiveMetrics(roundTracker, { carryAcrossLevels: true });
+
+			roundTracker.processFrame(frame({ virus: 0 })); // round_start at t=0
+			spawnPiece(roundTracker, 'red', 'blue');
+			roundTracker.processFrame(frame({ result: 'stage_clear' }));
+
+			stats.resetRun();
+			expect(stats.getSnapshot().piecesPerMinute).toBe(0);
+
+			// a minute of nothing, then the next race starts
+			jest.setSystemTime(new Date('2024-01-01T00:01:00Z'));
+			roundTracker.processFrame(frame({ level: 1, virus: 0 }));
+			spawnPiece(roundTracker, 'blue', 'yellow');
+			jest.setSystemTime(new Date('2024-01-01T00:01:30Z'));
+
+			expect(stats.getSnapshot().piecesPerMinute).toBeCloseTo(2); // 1 piece / 0.5 min
+		});
 	});
 
 	describe('stats_updated event', () => {

@@ -572,10 +572,12 @@
 
 			// Unlike drmario_versus_drmc.html, these two players' games are fully independent --
 			// no shared round boundary, so no endRound()/syncRoundStart() cross-wiring at all (see
-			// SpeedRunTracker.js's header comment).
+			// SpeedRunTracker.js's header comment). Each is an ordinary single-player game, so
+			// pieces are spotted by the next-pill preview blanking during the throw, the same as
+			// every other single-player view (see RoundTracker.js).
 			const trackers = {
-				player1: new RoundTracker(),
-				player2: new RoundTracker(),
+				player1: new RoundTracker({ useNextPillBlankDetection: true }),
+				player2: new RoundTracker({ useNextPillBlankDetection: true }),
 			};
 
 			const piecesEnteredThisRound = { player1: 0, player2: 0 };
@@ -1193,6 +1195,7 @@
 					startSync.resetSlot(slot); // back to live; the other player keeps their delay
 					renderWaitingLabels();
 					resetPlayerDisplay(DOM_SUFFIX[playerKey]);
+					stats[playerKey].resetRun(); // after the display unfreezes, so the zeroed stats render
 				},
 
 				resetRace() {
@@ -1204,6 +1207,8 @@
 					renderWaitingLabels();
 					resetPlayerDisplay('1p');
 					resetPlayerDisplay('2p');
+					stats.player1.resetRun();
+					stats.player2.resetRun();
 				},
 
 				message() {}, // noop -- chat messages, same as every other Dr Mario view

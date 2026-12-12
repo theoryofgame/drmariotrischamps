@@ -151,8 +151,12 @@ export default class LiveMetrics extends EventTarget {
 
 	// Manual override, independent of the automatic round/run detection above -- a pragmatic
 	// safety valve for the operator (e.g. restarting a recording session) regardless of what the
-	// game/OCR currently reports.
+	// game/OCR currently reports. Also forgets the last round's outcome, so with
+	// carryAcrossLevels the next round_start begins a fresh run (clock restarted at the real
+	// start) rather than carrying on from a stage_clear: a reset between races would otherwise
+	// count the idle time before the next race in pills/min.
 	resetRun() {
+		this.#lastRoundEndOutcome = null;
 		this.#reset();
 	}
 
