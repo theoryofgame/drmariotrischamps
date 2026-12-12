@@ -98,6 +98,16 @@ document.getElementById('levelset-set').addEventListener('click', () => {
 	send(['setLevelSet', levels]);
 });
 
+document.getElementById('sync-enabled').addEventListener('change', e => {
+	send(['setSyncEnabled', e.target.checked]);
+});
+
+document.getElementById('sync-window-set').addEventListener('click', () => {
+	const seconds = Number(document.getElementById('sync-window').value);
+	if (!Number.isFinite(seconds) || seconds < 0) return;
+	send(['setSyncWindow', seconds]);
+});
+
 document.getElementById('header-set').addEventListener('click', () => {
 	send(['setHeaderText', document.getElementById('header-text').value]);
 });
@@ -126,7 +136,7 @@ function renderState(state) {
 		? state.levelSet.join(', ')
 		: '(not set)';
 	document.getElementById('match-state').textContent =
-		`Best of ${state.bestof} -- Race ${state.raceNumber} -- Victories: ${wins1}-${wins2} -- Levels: ${levels}`;
+		`Best of ${state.bestof} -- Race ${state.raceNumber} -- Victories: ${wins1}-${wins2} -- Levels: ${levels} -- Start sync: ${state.syncEnabled && state.syncWindowSeconds ? `${state.syncWindowSeconds}s` : 'off'}`;
 
 	// Reflects the room's own authoritative value (e.g. on reopening this page mid-race) --
 	// skipped while the field is focused so an in-progress edit here isn't clobbered by a state
@@ -134,6 +144,15 @@ function renderState(state) {
 	const headerInput = document.getElementById('header-text');
 	if (document.activeElement !== headerInput) {
 		headerInput.value = state.headerText ?? '';
+	}
+
+	if (state.syncEnabled != null) {
+		document.getElementById('sync-enabled').checked = state.syncEnabled;
+	}
+
+	const syncInput = document.getElementById('sync-window');
+	if (document.activeElement !== syncInput && state.syncWindowSeconds != null) {
+		syncInput.value = state.syncWindowSeconds;
 	}
 
 	state.players.forEach((player, slot) => {

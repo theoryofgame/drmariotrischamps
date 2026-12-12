@@ -143,6 +143,23 @@
 				A count of 1 covers a single-level "overtime" race with no other setting
 				to change.
 			</p>
+			<br />
+			<label>
+				<input id="sync-enabled" type="checkbox" checked />
+				Sync race starts
+			</label>
+			<br /><br />
+			<label for="sync-window">Start sync window (seconds)</label>
+			<input id="sync-window" type="number" min="1" max="60" value="10" />
+			<button id="sync-window-set">Set</button>
+			<p class="hint">
+				Lines up both players' starts on the view: whoever starts first is held
+				until the other starts (or the window runs out), then both play on with
+				the first player's feed delayed by the gap. Untick to show both live
+				feeds as they arrive: that takes effect immediately (a delayed feed
+				jumps to live). Ticking it, or changing the window, takes effect from
+				the next race (set level set or a race result).
+			</p>
 		</section>
 
 		<section id="header-section">

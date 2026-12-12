@@ -2,6 +2,8 @@ import UserDAO from '../daos/UserDAO.js';
 import Room from './Room.js';
 
 const VALID_BESTOF = [3, 5];
+const DEFAULT_SYNC_WINDOW_SECONDS = 10; // matches StartSync.js's DEFAULT_SYNC_WINDOW_MS
+const MAX_SYNC_WINDOW_SECONDS = 60;
 
 // Dr Mario "Speed" mode: two players each play their own independent single-player game, racing
 // to clear a configured set of consecutive levels. Unlike Tetris's MatchRoom (which this is *not*
@@ -34,6 +36,13 @@ class DrMarioSpeedRoom extends Room {
 		this.headerText = ''; // free text, admin-set -- replaces the view's own "BEST OF X --
 		// RACE Y" computed default (see drmario_speed.html)
 		this.victories = [0, 0];
+		// How long the view waits for the second player's start before giving up on lining the
+		// two starts up (see StartSync.js). 0 turns the start sync off.
+		this.syncWindowSeconds = DEFAULT_SYNC_WINDOW_SECONDS;
+		// Off = the view shows both live feeds as they arrive (e.g. the broadcaster wants
+		// truly live boards). Kept separate from the window so switching it back on restores
+		// the same window.
+		this.syncEnabled = true;
 		this.players = [{ user: null }, { user: null }];
 		this._playerCloseListeners = [null, null];
 
@@ -124,6 +133,19 @@ class DrMarioSpeedRoom extends Room {
 		this.sendToViews(['setHeaderText', this.headerText]);
 	}
 
+	setSyncWindow(seconds) {
+		const value = Number(seconds);
+		if (!Number.isFinite(value) || value < 0) return;
+
+		this.syncWindowSeconds = Math.min(value, MAX_SYNC_WINDOW_SECONDS);
+		this.sendToViews(['setSyncWindow', this.syncWindowSeconds * 1000]);
+	}
+
+	setSyncEnabled(enabled) {
+		this.syncEnabled = Boolean(enabled);
+		this.sendToViews(['setSyncEnabled', this.syncEnabled]);
+	}
+
 	// Manual -- the admin watches the stream and calls it, since a losing player may never
 	// finish their own run and the server never interprets frames to detect this itself.
 	recordRaceResult(winnerSlot) {
@@ -183,6 +205,16 @@ class DrMarioSpeedRoom extends Room {
 					break;
 				}
 
+				case 'setSyncEnabled': {
+					this.setSyncEnabled(...args);
+					break;
+				}
+
+				case 'setSyncWindow': {
+					this.setSyncWindow(...args);
+					break;
+				}
+
 				case 'recordRaceResult': {
 					this.recordRaceResult(...args);
 					break;
@@ -232,6 +264,8 @@ class DrMarioSpeedRoom extends Room {
 		connection.send(['setVictories', [...this.victories]]);
 		connection.send(['setRaceNumber', this.raceNumber]);
 		connection.send(['setHeaderText', this.headerText]);
+		connection.send(['setSyncWindow', this.syncWindowSeconds * 1000]);
+		connection.send(['setSyncEnabled', this.syncEnabled]);
 	}
 
 	getState() {
@@ -240,6 +274,8 @@ class DrMarioSpeedRoom extends Room {
 			levelSet: [...this.levelSet],
 			raceNumber: this.raceNumber,
 			headerText: this.headerText,
+			syncWindowSeconds: this.syncWindowSeconds,
+			syncEnabled: this.syncEnabled,
 			victories: [...this.victories],
 			players: this.players.map(({ user }) =>
 				user

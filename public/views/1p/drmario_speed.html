@@ -324,6 +324,34 @@
 				opacity: 1;
 			}
 
+			/* Shown on a player's board while the start sync holds them, waiting for the other
+			   player to start (see StartSync.js) -- otherwise the held board and timer just sit
+			   still with nothing saying why. */
+			.waiting-label {
+				position: absolute;
+				left: 0;
+				right: 0;
+				top: 50%;
+				transform: translateY(-50%);
+				padding: 10px 0;
+				background: rgba(15, 15, 15, 0.85);
+				border-top: 2px solid #ebb423;
+				border-bottom: 2px solid #ebb423;
+				color: #fae65f;
+				font-weight: bold;
+				font-size: 28px;
+				letter-spacing: 3px;
+				text-align: center;
+				line-height: normal;
+				opacity: 0;
+				pointer-events: none;
+				transition: opacity 0.2s;
+			}
+
+			.waiting-label.visible {
+				opacity: 1;
+			}
+
 			.freeze-outcome {
 				margin: 0;
 				font-weight: bold;
@@ -397,6 +425,7 @@
 								<div class="bottle-border-gold">
 									<div class="board-wrap">
 										<canvas class="board-canvas" id="board-1p"></canvas>
+										<div class="waiting-label" id="waiting-1p">WAITING</div>
 										<div class="freeze-overlay" id="freeze-1p">
 											<p class="freeze-outcome" id="freeze-outcome-1p"></p>
 											<img
@@ -447,6 +476,7 @@
 								<div class="bottle-border-gold">
 									<div class="board-wrap">
 										<canvas class="board-canvas" id="board-2p"></canvas>
+										<div class="waiting-label" id="waiting-2p">WAITING</div>
 										<div class="freeze-overlay" id="freeze-2p">
 											<p class="freeze-outcome" id="freeze-outcome-2p"></p>
 											<img
@@ -499,6 +529,7 @@
 			import RoundTracker from '/producer/drmario/RoundTracker.js';
 			import LiveMetrics from '/producer/drmario/LiveMetrics.js';
 			import SpeedRunTracker from '/producer/drmario/SpeedRunTracker.js';
+			import StartSync from '/producer/drmario/StartSync.js';
 			import { calculateInternalSpeed } from '/producer/drmario/InternalSpeed.js';
 			import {
 				drawCell,
@@ -565,6 +596,106 @@
 				player1: new SpeedRunTracker(trackers.player1),
 				player2: new SpeedRunTracker(trackers.player2),
 			};
+
+			// --- Start sync -------------------------------------------------------------------------
+			// Lines both players' race starts up on screen (see StartSync.js): the earlier starter
+			// is held until the other starts (or the admin-set window runs out), then plays on
+			// delayed by the gap. Everything below -- trackers, stats, rendering -- consumes the
+			// delayed frames, so each player's own times are unchanged.
+			//
+			// Spotting a start needs the *live* frames, before any delay, so each player also gets
+			// a shadow RoundTracker/SpeedRunTracker pair fed straight off the wire: the instant the
+			// shadow run goes in progress is that player's race start, by exactly the same rule the
+			// real SpeedRunTracker uses. A round the shadow tracker picked up mid-play (the view
+			// was loaded or reloaded mid-race, so its very first bottle frame was already a live
+			// board) doesn't count -- holding then would just freeze that player for the whole
+			// window. A real start always comes off a non-gameplay screen (menu, result box).
+			const shadowRounds = {
+				player1: new RoundTracker(),
+				player2: new RoundTracker(),
+			};
+			const framesSeen = { player1: 0, player2: 0 };
+			const lastFrameWasLive = { player1: false, player2: false };
+			const freshRound = { player1: false, player2: false };
+			const runStarted = { player1: false, player2: false };
+
+			// Registered before the shadow SpeedRunTrackers exist on purpose: listeners run in
+			// registration order, and the run tracker's own round_start handler emits run_updated
+			// synchronously, so freshRound has to be decided first.
+			['player1', 'player2'].forEach(playerKey => {
+				shadowRounds[playerKey].addEventListener('round_start', () => {
+					freshRound[playerKey] =
+						framesSeen[playerKey] > 0 && !lastFrameWasLive[playerKey];
+				});
+			});
+
+			const shadowRuns = {
+				player1: new SpeedRunTracker(shadowRounds.player1),
+				player2: new SpeedRunTracker(shadowRounds.player2),
+			};
+
+			['player1', 'player2'].forEach(playerKey => {
+				let wasInProgress = false;
+				shadowRuns[playerKey].addEventListener('run_updated', e => {
+					const inProgress = e.detail.status === 'in_progress';
+					if (inProgress && !wasInProgress && freshRound[playerKey]) {
+						runStarted[playerKey] = true;
+					}
+					wasInProgress = inProgress;
+				});
+			});
+
+			const startSync = new StartSync({
+				// Delayed frames are emitted from timers, outside connection.onMessage's own
+				// try/catch, so catch here too.
+				onFrame: (slot, data) => {
+					try {
+						renderFrame(slot === 0 ? 'player1' : 'player2', data);
+					} catch (e) {
+						console.error(e);
+					}
+				},
+				onRelease: info => {
+					console.log('Speed start sync release', info);
+					renderWaitingLabels();
+				},
+			});
+
+			let syncWindowMs = startSync.windowMs;
+			let syncEnabled = true;
+
+			function applySyncSettings() {
+				startSync.setWindow(syncEnabled ? syncWindowMs : 0);
+				// Only re-arm before the race is underway: arming mid-race would hold a player
+				// who later resets their run for the whole window, waiting on an opponent who
+				// won't start again.
+				const underway = ['player1', 'player2'].some(
+					key => shadowRuns[key].getSnapshot().status === 'in_progress'
+				);
+				const nobodyHeld = !startSync.isHolding(0) && !startSync.isHolding(1);
+				if (startSync.state !== 'running' && nobodyHeld && !underway) {
+					startSync.arm();
+				}
+				renderWaitingLabels();
+			}
+
+			function renderWaitingLabels() {
+				['1p', '2p'].forEach((suffix, slot) => {
+					document
+						.getElementById(`waiting-${suffix}`)
+						.classList.toggle('visible', startSync.isHolding(slot));
+				});
+			}
+
+			// Returns whether this frame is the player's race start.
+			function feedShadow(playerKey, data) {
+				runStarted[playerKey] = false;
+				shadowRounds[playerKey].processFrame(data);
+				framesSeen[playerKey]++;
+				lastFrameWasLive[playerKey] =
+					data.hasBottle !== false && data.result === 'playing';
+				return runStarted[playerKey];
+			}
 
 			// --- Match state (server-authoritative, pushed by DrMarioSpeedRoom) ------------------
 
@@ -989,7 +1120,11 @@
 				// DrMarioSpeedRoom.js's handleProducerMessage().
 				frame(player_idx, data) {
 					if (data.layout !== 'single_player') return;
-					renderFrame(player_idx === 0 ? 'player1' : 'player2', data);
+					if (player_idx !== 0 && player_idx !== 1) return;
+					const playerKey = player_idx === 0 ? 'player1' : 'player2';
+					const start = feedShadow(playerKey, data);
+					startSync.push(player_idx, data, { start });
+					if (start) renderWaitingLabels();
 				},
 
 				setBestOf(n) {
@@ -1002,6 +1137,10 @@
 					renderLevelSetLabel();
 					speedTrackers.player1.setLevelSet(levelSet);
 					speedTrackers.player2.setLevelSet(levelSet);
+					shadowRuns.player1.setLevelSet(levelSet);
+					shadowRuns.player2.setLevelSet(levelSet);
+					startSync.arm(); // a new race
+					renderWaitingLabels();
 					resetPlayerDisplay('1p');
 					resetPlayerDisplay('2p');
 					renderSplitLists();
@@ -1021,15 +1160,39 @@
 					renderHeader();
 				},
 
+				// Window and on/off both take effect from the next race. The exception is before
+				// anyone has started (including the connect-time state dump, where setLevelSet --
+				// which arms -- arrives just before these): re-arm with the new settings then.
+				// Switching sync *off* is also immediate mid-race (see below).
+				setSyncWindow(ms) {
+					syncWindowMs = ms;
+					applySyncSettings();
+				},
+
+				// Off: the broadcaster wants the live feeds. goLive() flushes anything still
+				// queued straight through (nothing dropped) and stops delaying both players.
+				setSyncEnabled(enabled) {
+					syncEnabled = Boolean(enabled);
+					if (!syncEnabled) startSync.goLive();
+					applySyncSettings();
+				},
+
 				resetPlayerRun(slot) {
 					const playerKey = slot === 0 ? 'player1' : 'player2';
 					speedTrackers[playerKey].reset();
+					shadowRuns[playerKey].reset();
+					startSync.resetSlot(slot); // back to live; the other player keeps their delay
+					renderWaitingLabels();
 					resetPlayerDisplay(DOM_SUFFIX[playerKey]);
 				},
 
 				resetRace() {
 					speedTrackers.player1.reset();
 					speedTrackers.player2.reset();
+					shadowRuns.player1.reset();
+					shadowRuns.player2.reset();
+					startSync.arm(); // a new race
+					renderWaitingLabels();
 					resetPlayerDisplay('1p');
 					resetPlayerDisplay('2p');
 				},
