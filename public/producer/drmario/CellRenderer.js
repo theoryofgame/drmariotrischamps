@@ -29,6 +29,11 @@ import {
 	PILL_TONES,
 	CLEARING_PATTERN,
 } from './spriteBitmaps.js';
+import {
+	STAGE_CLEAR_BOX_OFFSET,
+	STAGE_CLEAR_BOX_PALETTE,
+	STAGE_CLEAR_BOX_ROWS,
+} from './resultBitmaps.js';
 import { CELL_SIZE } from './constants.js';
 import { SCALERS, upscale } from './pixelScale.js';
 
@@ -93,6 +98,14 @@ function buildAllSprites() {
 		}
 		spriteCanvases.set(`clearing:${color}`, buildClearingCanvas(color));
 	}
+	spriteCanvases.set(
+		'stage_clear_box',
+		buildSpriteCanvas(
+			STAGE_CLEAR_BOX_ROWS.map(row =>
+				[...row].map(ch => (ch === ' ' ? null : STAGE_CLEAR_BOX_PALETTE[ch]))
+			)
+		)
+	);
 }
 
 export const SPRITE_SCALERS = Object.keys(SCALERS);
@@ -161,4 +174,22 @@ export function drawCell(ctx, x, y, size, cell, virusFrame) {
 		currentScaler !== 'nearest' && size % CELL_SIZE !== 0;
 	ctx.imageSmoothingQuality = 'high';
 	ctx.drawImage(sprite, x, y, size, size);
+}
+
+// Draws the game's own STAGE CLEAR box (resultBitmaps.js) over a bottle canvas whose cells are
+// cellPx square, at the box's real position in the bottle. For the sprite views to show on a
+// stage clear in place of the cells the box hides, which OCR can only read as 'unknown'.
+export function drawStageClearBox(ctx, cellPx) {
+	const sprite = spriteCanvases.get('stage_clear_box');
+	const scale = cellPx / CELL_SIZE;
+	ctx.imageSmoothingEnabled =
+		currentScaler !== 'nearest' && cellPx % CELL_SIZE !== 0;
+	ctx.imageSmoothingQuality = 'high';
+	ctx.drawImage(
+		sprite,
+		STAGE_CLEAR_BOX_OFFSET.x * scale,
+		STAGE_CLEAR_BOX_OFFSET.y * scale,
+		STAGE_CLEAR_BOX_ROWS[0].length * scale,
+		STAGE_CLEAR_BOX_ROWS.length * scale
+	);
 }

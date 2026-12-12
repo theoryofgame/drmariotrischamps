@@ -453,6 +453,7 @@
 			import { calculateInternalSpeed } from '/producer/drmario/InternalSpeed.js';
 			import {
 				drawCell,
+				drawStageClearBox,
 				currentVirusFrame,
 			} from '/producer/drmario/CellRenderer.js';
 			import {
@@ -713,13 +714,16 @@
 			}
 
 			function freezeOnEarlierBoard(playerKey, outcome) {
+				// Only the bottle that actually cleared shows the box (not 'opponent_stage_clear').
+				const stageClear = outcome === 'stage_clear';
 				if (
 					realOutcomeOf(outcome) === 'stage_clear' &&
 					lastClearingBoard[playerKey]
 				) {
 					renderBoard(
 						document.getElementById(`board-${playerKey}`),
-						lastClearingBoard[playerKey]
+						lastClearingBoard[playerKey],
+						stageClear
 					);
 					return;
 				}
@@ -733,7 +737,8 @@
 				const index = Math.max(0, history.length - 1 - lookback);
 				renderBoard(
 					document.getElementById(`board-${playerKey}`),
-					history[index]
+					history[index],
+					stageClear
 				);
 			}
 
@@ -909,7 +914,10 @@
 			const CELL_PX = 32;
 			const NEXT_PILL_CELL_PX = 16; // smaller, to fit the slim top strip
 
-			function renderBoard(canvas, board) {
+			// stageClear: the board is from a stage clear, so draw the game's own STAGE CLEAR box
+			// over it (see CellRenderer.drawStageClearBox()) and leave out the cells OCR read as
+			// 'unknown' -- the box hides them on the real screen, so they'd only draw as grey squares.
+			function renderBoard(canvas, board, stageClear = false) {
 				const ctx = canvas.getContext('2d');
 				ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -918,6 +926,7 @@
 				const virusFrame = currentVirusFrame();
 				board.forEach((row, rowIdx) => {
 					row.forEach((cell, colIdx) => {
+						if (stageClear && cell?.type === 'unknown') return;
 						drawCell(
 							ctx,
 							colIdx * CELL_PX,
@@ -928,6 +937,8 @@
 						);
 					});
 				});
+
+				if (stageClear) drawStageClearBox(ctx, CELL_PX);
 			}
 
 			// A next-pill preview is always a plain horizontal pill -- BoardOCR.identifyNextPill()

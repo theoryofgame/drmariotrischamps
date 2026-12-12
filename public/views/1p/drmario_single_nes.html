@@ -94,6 +94,7 @@
 			import { calculateInternalSpeed } from '/producer/drmario/InternalSpeed.js';
 			import {
 				drawCell,
+				drawStageClearBox,
 				currentVirusFrame,
 			} from '/producer/drmario/CellRenderer.js';
 			import {
@@ -177,7 +178,10 @@
 			// state banner intentionally still use plain text/CSS -- explicitly out of scope.
 			const CELL_PX = 24; // 3x the native 8px NES tile -- a clean integer scale
 
-			function renderBoard(canvas, board) {
+			// stageClear: the board is from a stage clear, so draw the game's own STAGE CLEAR box
+			// over it (see CellRenderer.drawStageClearBox()) and leave out the cells OCR read as
+			// 'unknown' -- the box hides them on the real screen, so they'd only draw as grey squares.
+			function renderBoard(canvas, board, stageClear = false) {
 				const ctx = canvas.getContext('2d');
 				ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -186,6 +190,7 @@
 				const virusFrame = currentVirusFrame();
 				board.forEach((row, rowIdx) => {
 					row.forEach((cell, colIdx) => {
+						if (stageClear && cell?.type === 'unknown') return;
 						drawCell(
 							ctx,
 							colIdx * CELL_PX,
@@ -196,6 +201,8 @@
 						);
 					});
 				});
+
+				if (stageClear) drawStageClearBox(ctx, CELL_PX);
 			}
 
 			// A next-pill preview is always a plain horizontal pill -- BoardOCR.identifyNextPill()
@@ -224,7 +231,11 @@
 
 			function renderFrame(data) {
 				renderRoundState(document.getElementById('round-sp'), data.result);
-				renderBoard(document.getElementById('board-sp'), data.board);
+				renderBoard(
+					document.getElementById('board-sp'),
+					data.board,
+					data.result === 'stage_clear'
+				);
 				renderNextPill(document.getElementById('next-sp'), data.nextPill);
 
 				const internalSpeed = calculateInternalSpeed(

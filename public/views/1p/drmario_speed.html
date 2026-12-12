@@ -542,6 +542,7 @@
 			import { calculateInternalSpeed } from '/producer/drmario/InternalSpeed.js';
 			import {
 				drawCell,
+				drawStageClearBox,
 				currentVirusFrame,
 			} from '/producer/drmario/CellRenderer.js';
 			import {
@@ -806,10 +807,12 @@
 			}
 
 			function freezeOnEarlierBoard(suffix, outcome) {
-				if (outcome === 'stage_clear' && lastClearingBoard[suffix]) {
+				const stageClear = outcome === 'stage_clear';
+				if (stageClear && lastClearingBoard[suffix]) {
 					renderBoard(
 						document.getElementById(`board-${suffix}`),
-						lastClearingBoard[suffix]
+						lastClearingBoard[suffix],
+						true
 					);
 					return;
 				}
@@ -820,7 +823,11 @@
 				const lookback =
 					BOARD_LOOKBACK_FRAMES[outcome] ?? DEFAULT_BOARD_LOOKBACK_FRAMES;
 				const index = Math.max(0, history.length - 1 - lookback);
-				renderBoard(document.getElementById(`board-${suffix}`), history[index]);
+				renderBoard(
+					document.getElementById(`board-${suffix}`),
+					history[index],
+					stageClear
+				);
 			}
 
 			function wireRoundBoundary(playerKey) {
@@ -1040,7 +1047,10 @@
 			const CELL_PX = 32; // 4x the 8px NES tile
 			const NEXT_PILL_CELL_PX = 16;
 
-			function renderBoard(canvas, board) {
+			// stageClear: the board is from a stage clear, so draw the game's own STAGE CLEAR box
+			// over it (see CellRenderer.drawStageClearBox()) and leave out the cells OCR read as
+			// 'unknown' -- the box hides them on the real screen, so they'd only draw as grey squares.
+			function renderBoard(canvas, board, stageClear = false) {
 				const ctx = canvas.getContext('2d');
 				ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -1049,6 +1059,7 @@
 				const virusFrame = currentVirusFrame();
 				board.forEach((row, rowIdx) => {
 					row.forEach((cell, colIdx) => {
+						if (stageClear && cell?.type === 'unknown') return;
 						drawCell(
 							ctx,
 							colIdx * CELL_PX,
@@ -1059,6 +1070,8 @@
 						);
 					});
 				});
+
+				if (stageClear) drawStageClearBox(ctx, CELL_PX);
 			}
 
 			function renderNextPill(canvas, nextPill) {
