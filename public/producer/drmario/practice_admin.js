@@ -7,6 +7,7 @@
 // that send commands straight through -- no state pushed back from the server to render here.
 
 import Connection from '/js/connection.js';
+import { saveFrameLog } from './frameLogDownload.js';
 
 const SECRET_STORAGE_KEY = 'drmario_practice_admin_secret';
 const LEVEL_START_KEY = 'drmario_practice_admin_level_start';
@@ -69,6 +70,9 @@ document.getElementById('admin-connect').addEventListener('click', () => {
 		setAdminStatus('Connection lost, retrying...', false);
 	connection.onResume = () => setAdminStatus('Connected', true);
 	connection.onKicked = reason => setAdminStatus(`Kicked: ${reason}`, false);
+	connection.onMessage = message => {
+		if (message[0] === 'frameLog') saveFrameLog(message[2], message[3]);
+	};
 
 	setAdminStatus('Connecting...', false);
 });
@@ -95,6 +99,10 @@ document.getElementById('levelset-set').addEventListener('click', () => {
 
 document.getElementById('speed-reset-run').addEventListener('click', () => {
 	send(['speedPracticeResetRun']);
+});
+
+document.getElementById('frame-log').addEventListener('click', () => {
+	send(['requestFrameLog']);
 });
 
 document.getElementById('qualify-reset-run').addEventListener('click', () => {

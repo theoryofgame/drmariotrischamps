@@ -1,4 +1,5 @@
 import EventEmitter from 'events';
+import DrMarioFrameLog from '../modules/DrMarioFrameLog.js';
 
 // Mirrors Producer.js's connection lifecycle, but without any of the Tetris-specific Game
 // tracking -- this phase only relays frames to views, it doesn't interpret them server-side.
@@ -11,6 +12,9 @@ class DrMarioProducer extends EventEmitter {
 
 		this.user = user;
 		this.connection = null;
+		// The last few minutes of frames, downloadable from the Speed/practice admin pages for
+		// debugging (see DrMarioFrameLog.js). Kept across reconnects, like the user itself.
+		this.frameLog = new DrMarioFrameLog();
 
 		this._handleMessage = this._handleMessage.bind(this);
 	}
@@ -60,8 +64,22 @@ class DrMarioProducer extends EventEmitter {
 	}
 
 	_handleMessage(message) {
+		if (message && typeof message === 'object' && !Array.isArray(message)) {
+			this.frameLog.record(message);
+		}
 		this.emit('message', message);
 	}
+}
+
+// The admin pages' "Download frame log" reply: [command, slot, filename, base64 gzip].
+export function frameLogMessage(user, slot) {
+	const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+	return [
+		'frameLog',
+		slot,
+		`drmario-frames-${user.login}-${stamp}.ndjson.gz`,
+		user.getDrMarioProducer().frameLog.export().toString('base64'),
+	];
 }
 
 export default DrMarioProducer;

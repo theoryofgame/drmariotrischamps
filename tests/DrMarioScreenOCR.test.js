@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import {
 	hasBottle,
 	isTitleScreen,
+	isMenuScreen,
 } from '../public/producer/drmario/ScreenOCR.js';
 import { FIELD, VERSUS } from '../public/producer/drmario/constants.js';
 
@@ -90,5 +91,26 @@ describe('DrMarioScreenOCR', () => {
 				expect(isTitleScreen(loadFixture(filename))).toBe(false);
 			}
 		);
+	});
+
+	describe('isMenuScreen', () => {
+		it.each(['menu_1p.png', 'menu_2p.png'])('identifies %s', filename => {
+			expect(isMenuScreen(loadFixture(filename))).toBe(true);
+		});
+
+		it.each([
+			'pause.png',
+			'title_screen.png',
+			'level00_frameA.png',
+			'level05_hi_speed.png',
+			'level13_low_speed.png',
+			'level19_low_speed.png',
+			'single_player_stage_clear.png',
+			'single_player_game_over.png',
+			'versus_reference.png',
+			'versus_game_over_left_wins.png',
+		])('does not misidentify %s as the menu', filename => {
+			expect(isMenuScreen(loadFixture(filename))).toBe(false);
+		});
 	});
 });

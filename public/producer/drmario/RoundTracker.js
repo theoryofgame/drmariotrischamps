@@ -24,7 +24,15 @@
 //   mid-round via a controller command, which also isn't a `result` transition ResultOCR would
 //   ever see -- it jumps straight to the title screen instead. processFrame() handles that one
 //   directly (not via endRound()) since ScreenOCR.isTitleScreen() is a whole-screen fact already
-//   delivered to both bottles' frames identically, unlike a single bottle's own result.
+//   delivered to both bottles' frames identically, unlike a single bottle's own result. The
+//   title check reads tiles near the top-left corner, inside the overscan some capture setups
+//   crop, so it can miss; a round left open that way would swallow the next game whole (no
+//   round_start -- reported live on Speed: a player's TIME stuck at 0:00 and their clears
+//   ignored while LVL read correctly). So, after any stretch with no bottle on screen, a round
+//   still open also ends ('reset') once the bottle's back showing a different level or a lower
+//   score than before (#checkNewGameAfterGap). A pause changes neither. The main guard is the
+//   setup menu, though (ScreenOCR.isMenuScreen(), outcome 'menu'): every new game starts there,
+//   whether after a soft reset or a game over, and its check sits clear of the overscan.
 // - Virus count isn't monotonic the way Tetris's line count is: it counts *up* during each
 //   round's initial population (viruses are placed one at a time up to 4*(level+1) for that
 //   level) before counting down as the player clears them. See PHASE below.
@@ -111,6 +119,10 @@
 // instances, the same way Tetris runs one GameTracker per OcrPlayer.
 
 import { COLS, ROWS } from './constants.js';
+
+// See #checkNewGameAfterGap.
+const GAP_CHECK_AGREEING_FRAMES = 2;
+const GAP_CHECK_MAX_FRAMES = 10;
 
 const PHASE = {
 	UNKNOWN: 'unknown', // no round boundary observed yet
@@ -231,6 +243,11 @@ export default class RoundTracker extends EventTarget {
 	#topRowConfirmedEmpty = false; // see #detectGarbageEntries -- guards against artifacts left over from the previous round
 	#endedExternally = false; // ended via endRound(), not this bottle's own result -- see syncRoundStart()
 
+	// See #checkNewGameAfterGap. #lastScore: last readable score this round (single-player only;
+	// versus frames have no score). #gapCheck: null, or the post-gap check in progress.
+	#lastScore = null;
+	#gapCheck = null;
+
 	// useNextPillBlankDetection: opt-in, single-player only -- see the header comment above for
 	// why versus can't use this strategy and must keep the default.
 	constructor({ useNextPillBlankDetection = false } = {}) {
@@ -254,16 +271,20 @@ export default class RoundTracker extends EventTarget {
 		// actually in progress (POPULATING/PLAYING) -- e.g. not on startup, if the tracker's very
 		// first frame happens to be the title screen with no round to end yet.
 		if (frame.hasBottle === false) {
+			if (this.#phase === PHASE.POPULATING || this.#phase === PHASE.PLAYING) {
+				this.#gapCheck = { framesChecked: 0, agreeing: 0 };
+			}
 			if (
-				frame.isTitleScreen &&
+				(frame.isTitleScreen || frame.isMenuScreen) &&
 				(this.#phase === PHASE.POPULATING || this.#phase === PHASE.PLAYING)
 			) {
 				this.#phase = PHASE.ENDED;
+				this.#gapCheck = null;
 				this.dispatchEvent(
 					new CustomEvent('round_end', {
 						detail: {
 							roundId: this.#roundId,
-							outcome: 'title_screen',
+							outcome: frame.isTitleScreen ? 'title_screen' : 'menu',
 							virusCount: this.#virusCount,
 						},
 					})
@@ -271,6 +292,10 @@ export default class RoundTracker extends EventTarget {
 			}
 			return;
 		}
+
+		// A frame that looks like a new game but isn't confirmed yet is held back, so it can't
+		// feed the old round (e.g. as a virus_cleared).
+		if (this.#gapCheck && this.#checkNewGameAfterGap(frame)) return;
 
 		if (frame.result !== 'playing') {
 			if (this.#phase !== PHASE.ENDED) {
@@ -295,6 +320,10 @@ export default class RoundTracker extends EventTarget {
 			if (this.#endedExternally) return;
 
 			this.#startRound(this.#roundId + 1, frame.level ?? null);
+		}
+
+		if (!this.#gapCheck && frame.score !== null && frame.score !== undefined) {
+			this.#lastScore = frame.score;
 		}
 
 		if (this.#phase === PHASE.POPULATING) {
@@ -444,8 +473,59 @@ export default class RoundTracker extends EventTarget {
 		this.#startRound(roundId, null);
 	}
 
+	// The first bottle frames after a stretch with no bottle (pause/title/menu): a different level,
+	// or a lower score (single-player scores only ever rise within a game, including across
+	// stage clears), means a new game started without this tracker seeing the old one end -- the
+	// title-screen check above missed a soft reset. Needs two consecutive frames agreeing, so one
+	// misread score can't end a live round; frames with neither field readable don't count either
+	// way, and the check gives up after a handful of frames (a pause, resumed). Returns true
+	// while a frame should be held back (looks like a new game, not confirmed yet).
+	#checkNewGameAfterGap(frame) {
+		const check = this.#gapCheck;
+		if (this.#phase !== PHASE.POPULATING && this.#phase !== PHASE.PLAYING) {
+			this.#gapCheck = null;
+			return false;
+		}
+
+		const levelKnown =
+			frame.level !== null && frame.level !== undefined && this.#level !== null;
+		const scoreKnown =
+			frame.score !== null &&
+			frame.score !== undefined &&
+			this.#lastScore !== null;
+		if (!levelKnown && !scoreKnown) {
+			if (++check.framesChecked >= GAP_CHECK_MAX_FRAMES) this.#gapCheck = null;
+			return false;
+		}
+
+		const newGame =
+			(levelKnown && frame.level !== this.#level) ||
+			(scoreKnown && frame.score < this.#lastScore);
+		if (!newGame) {
+			this.#gapCheck = null;
+			return false;
+		}
+
+		if (++check.agreeing < GAP_CHECK_AGREEING_FRAMES) return true;
+
+		this.#gapCheck = null;
+		this.#phase = PHASE.ENDED;
+		this.dispatchEvent(
+			new CustomEvent('round_end', {
+				detail: {
+					roundId: this.#roundId,
+					outcome: 'reset',
+					virusCount: this.#virusCount,
+				},
+			})
+		);
+		return false;
+	}
+
 	#startRound(roundId, level) {
 		this.#roundId = roundId;
+		this.#lastScore = null;
+		this.#gapCheck = null;
 		this.#phase = PHASE.POPULATING;
 		this.#level = level ?? null;
 		this.#virusTargetCount = virusTarget(this.#level);

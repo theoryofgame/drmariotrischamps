@@ -262,3 +262,35 @@ export function isTitleScreen(image) {
 		return g - Math.max(r, b) >= TITLE_GREEN_MARGIN;
 	});
 }
+
+// --- isMenuScreen --------------------------------------------------------------------------
+//
+// The 1P/2P setup menu (level/speed/music select). Every new game starts here -- after a game
+// over, and after a soft reset (title, then this) -- so RoundTracker ends any round still open
+// when it shows up. Its background is a checkerboard of magenta (184,30,124) and orange
+// (235,159,35) 8x8 tiles, magenta where tile column + row is even, around a big black panel. The
+// tiles checked are the margins either side of the panel (tile columns 0-1 and 30-31, rows 5-24),
+// well clear of the overscan rows some captures crop. Each is judged by its inner 4x4 average,
+// like isTitleScreen's. Measured: 100% of tiles match on both menu fixtures, 0% on every other
+// fixture (gameplay pairs a color with black, the title is green); MENU_MIN_MATCH leaves room for
+// a capture's damage.
+const MENU_TILE_COLUMNS = [0, 1, 30, 31];
+const MENU_TILE_FIRST_ROW = 5;
+const MENU_TILE_LAST_ROW = 24;
+const MENU_MIN_MATCH = 0.8;
+
+export function isMenuScreen(image) {
+	let matched = 0;
+	let sampled = 0;
+
+	for (const tx of MENU_TILE_COLUMNS) {
+		for (let ty = MENU_TILE_FIRST_ROW; ty <= MENU_TILE_LAST_ROW; ty++) {
+			const [r, g, b] = tileAverage(image, { x: tx * 8, y: ty * 8 });
+			const orange = (tx + ty) % 2 === 1;
+			if (orange ? r > 150 && g - b > 60 : r > 110 && b - g > 40) matched++;
+			sampled++;
+		}
+	}
+
+	return matched / sampled >= MENU_MIN_MATCH;
+}

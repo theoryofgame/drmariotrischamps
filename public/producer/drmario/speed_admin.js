@@ -5,6 +5,7 @@
 // see DrMarioSpeedRoom.js for why race-winner detection can't be automatic.
 
 import Connection from '/js/connection.js';
+import { saveFrameLog } from './frameLogDownload.js';
 
 const SECRET_STORAGE_KEY = 'drmario_speed_admin_secret';
 
@@ -61,6 +62,7 @@ document.getElementById('admin-connect').addEventListener('click', () => {
 	connection.onMessage = message => {
 		const [type, payload] = message;
 		if (type === 'state') renderState(payload);
+		if (type === 'frameLog') saveFrameLog(message[2], message[3]);
 	};
 
 	setAdminStatus('Connecting...', false);
@@ -72,6 +74,12 @@ document.getElementById('admin-disconnect').addEventListener('click', () => {
 		connection = null;
 	}
 	setAdminStatus('Disconnected', false);
+});
+
+[0, 1].forEach(slot => {
+	document
+		.getElementById(`player${slot + 1}-frame-log`)
+		.addEventListener('click', () => send(['requestFrameLog', slot]));
 });
 
 // Player secret inputs are deliberately not persisted -- they belong to whoever is racing this

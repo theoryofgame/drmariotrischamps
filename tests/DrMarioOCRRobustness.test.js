@@ -13,6 +13,7 @@ import { FIELD, VERSUS } from '../public/producer/drmario/constants.js';
 import {
 	hasBottle,
 	isTitleScreen,
+	isMenuScreen,
 } from '../public/producer/drmario/ScreenOCR.js';
 import { readResult } from '../public/producer/drmario/ResultOCR.js';
 import { readCrowns } from '../public/producer/drmario/CrownOCR.js';
@@ -134,7 +135,7 @@ describe('Dr. Mario OCR robustness to capture degradation', () => {
 	}
 
 	// The safety property behind ScreenOCR.js's design: RoundTracker ends an in-progress round
-	// when a frame reads hasBottle false AND isTitleScreen true (a console soft reset), so a
+	// when a frame reads hasBottle false AND isTitleScreen or isMenuScreen true, so a
 	// gameplay frame must never read that way, however bad the capture -- missing a bottle alone
 	// just pauses tracking, but this combination silently ends a live round. Checked at the
 	// harshest level of every degradation axis plus every combined profile.
@@ -151,7 +152,10 @@ describe('Dr. Mario OCR robustness to capture degradation', () => {
 
 			for (const options of conditions) {
 				const degraded = degrade(image, options);
-				if (!hasBottle(degraded, field) && isTitleScreen(degraded)) {
+				if (
+					!hasBottle(degraded, field) &&
+					(isTitleScreen(degraded) || isMenuScreen(degraded))
+				) {
 					fakeResets.push(`${file} ${JSON.stringify(options)}`);
 				}
 			}

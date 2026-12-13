@@ -794,6 +794,119 @@ describe('RoundTracker', () => {
 		});
 	});
 
+	describe('setup menu', () => {
+		const menu = {
+			hasBottle: false,
+			isTitleScreen: false,
+			isMenuScreen: true,
+			result: null,
+			level: null,
+			virus: null,
+			board: null,
+		};
+
+		it('ends an open round when the setup menu shows up, and starts the next game fresh', () => {
+			tracker.processFrame(frame({ level: 3, virus: 10 }));
+			tracker.processFrame(frame({ level: 3, virus: 9 }));
+			events.length = 0;
+
+			tracker.processFrame(menu);
+			tracker.processFrame(menu);
+			tracker.processFrame(frame({ level: 3, virus: 1 }));
+
+			expect(events).toEqual([
+				{
+					type: 'round_end',
+					detail: { roundId: 1, outcome: 'menu', virusCount: 9 },
+				},
+				{
+					type: 'round_start',
+					detail: { roundId: 2, level: 3, virusTarget: 16 },
+				},
+			]);
+		});
+	});
+
+	describe('new game after a missed soft reset', () => {
+		// The title-screen check can miss (its tiles sit in overscan some captures crop), so the
+		// menu/title stretch just reads as frames with no bottle and no title flag.
+		const away = {
+			hasBottle: false,
+			isTitleScreen: false,
+			result: null,
+			level: null,
+			virus: null,
+			board: null,
+		};
+
+		it('ends the open round and starts a new one when the bottle comes back on a different level', () => {
+			tracker.processFrame(frame({ level: 3, virus: 10 }));
+			tracker.processFrame(frame({ level: 3, virus: 9 }));
+			tracker.processFrame(away);
+			tracker.processFrame(away);
+			events.length = 0;
+
+			tracker.processFrame(frame({ level: 8, virus: 2 }));
+			expect(events).toEqual([]); // held: not confirmed yet
+
+			tracker.processFrame(frame({ level: 8, virus: 4 }));
+			expect(events).toEqual([
+				{
+					type: 'round_end',
+					detail: { roundId: 1, outcome: 'reset', virusCount: 9 },
+				},
+				{
+					type: 'round_start',
+					detail: { roundId: 2, level: 8, virusTarget: 36 },
+				},
+			]);
+		});
+
+		it('catches a restart on the same level from the score going down', () => {
+			tracker.processFrame({ ...frame({ level: 8, virus: 36 }), score: 0 });
+			tracker.processFrame({ ...frame({ level: 8, virus: 30 }), score: 4200 });
+			tracker.processFrame(away);
+			events.length = 0;
+
+			tracker.processFrame({ ...frame({ level: 8, virus: 1 }), score: 0 });
+			tracker.processFrame({ ...frame({ level: 8, virus: 2 }), score: 0 });
+
+			expect(events.map(e => [e.type, e.detail.outcome ?? null])).toEqual([
+				['round_end', 'reset'],
+				['round_start', null],
+			]);
+		});
+
+		it('leaves the round alone across a pause (same level and score)', () => {
+			tracker.processFrame({ ...frame({ level: 8, virus: 36 }), score: 0 });
+			tracker.processFrame({ ...frame({ level: 8, virus: 30 }), score: 4200 });
+			tracker.processFrame(away);
+			events.length = 0;
+
+			tracker.processFrame({ ...frame({ level: 8, virus: 30 }), score: 4200 });
+			tracker.processFrame({ ...frame({ level: 8, virus: 29 }), score: 4500 });
+
+			expect(events).toEqual([
+				{
+					type: 'virus_cleared',
+					detail: { roundId: 1, count: 1, virusCount: 29 },
+				},
+			]);
+		});
+
+		it('does not end the round on one misread level right after a pause', () => {
+			tracker.processFrame(frame({ level: 8, virus: 36 }));
+			tracker.processFrame(frame({ level: 8, virus: 30 }));
+			tracker.processFrame(away);
+			events.length = 0;
+
+			tracker.processFrame(frame({ level: 6, virus: 30 }));
+			tracker.processFrame(frame({ level: 8, virus: 30 }));
+
+			expect(events.filter(e => e.type === 'round_end')).toEqual([]);
+		});
+	});
+
 	describe('garbage entry detection', () => {
 		it('fires with one entry when a single loose half appears in a previously-empty column', () => {
 			tracker.processFrame(frame({ virus: 0 })); // round_start

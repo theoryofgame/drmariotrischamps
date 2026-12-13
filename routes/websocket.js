@@ -4,6 +4,7 @@ import UserDAO from '../daos/UserDAO.js';
 import Replay from '../domains/Replay.js';
 import Connection from '../modules/Connection.js';
 import config from '../modules/config.js';
+import { frameLogMessage } from '../domains/DrMarioProducer.js';
 
 function passThrough(cb) {
 	cb();
@@ -508,7 +509,14 @@ export default function init(server, wss) {
 			// is the same direct, untagged broadcast DrMarioSpeedRoom's own admin commands already
 			// use.
 			const room = user.getDrMarioPrivateRoom();
-			connection.on('message', message => room.sendToViews(message));
+			connection.on('message', message => {
+				// The one command answered here rather than relayed: the practicer's own frame log.
+				if (Array.isArray(message) && message[0] === 'requestFrameLog') {
+					connection.send(frameLogMessage(user, 0));
+					return;
+				}
+				room.sendToViews(message);
+			});
 		} else if (request.is_secret_view) {
 			console.log(
 				'WS: Adding View',

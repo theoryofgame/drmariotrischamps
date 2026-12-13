@@ -1,5 +1,6 @@
 import UserDAO from '../daos/UserDAO.js';
 import Room from './Room.js';
+import { frameLogMessage } from './DrMarioProducer.js';
 
 const VALID_BESTOF = [3, 5];
 const DEFAULT_SYNC_WINDOW_SECONDS = 10; // matches StartSync.js's DEFAULT_SYNC_WINDOW_MS
@@ -228,6 +229,15 @@ class DrMarioSpeedRoom extends Room {
 				case 'resetMatch': {
 					this.resetMatch();
 					break;
+				}
+
+				case 'requestFrameLog': {
+					const [slot] = args;
+					this.assertValidSlot(slot);
+					const user = this.players[slot].user;
+					if (!user) return;
+					this.admin?.send(frameLogMessage(user, slot));
+					return;
 				}
 
 				default: {

@@ -28,7 +28,7 @@ import { scanBoard, identifyNextPill } from './BoardOCR.js';
 import { readNumberDebug, readSpeedDebug, digitsToValue } from './PanelOCR.js';
 import { readCrowns, crownGridAlignment } from './CrownOCR.js';
 import { readResult } from './ResultOCR.js';
-import { hasBottle, isTitleScreen } from './ScreenOCR.js';
+import { hasBottle, isTitleScreen, isMenuScreen } from './ScreenOCR.js';
 
 const REGION_NAMES = Object.keys(ALL_CALIBRATION_REGIONS);
 
@@ -178,16 +178,20 @@ export class DrMarioOCR extends EventTarget {
 			REFERENCE_SIZE
 		);
 
-		// Whole-screen fact, not a per-bottle one, but attached to each per-bottle shape below (the
+		// Whole-screen facts, not per-bottle ones, but attached to each per-bottle shape below (the
 		// same way hasBottle is) so RoundTracker -- which only ever sees one bottle's frames --
-		// can act on it: a soft reset jumps straight to the title screen mid-round, with none of
-		// the usual 'game_over'/'topout' result on the way.
-		const titleScreen = isTitleScreen(image);
+		// can act on them: every new game starts from the setup menu, and a soft reset jumps
+		// straight to the title screen mid-round, neither with a 'game_over'/'topout' result on
+		// the way.
+		const screenFlags = {
+			isTitleScreen: isTitleScreen(image),
+			isMenuScreen: isMenuScreen(image),
+		};
 
 		const result =
 			this.layout === LAYOUT.VERSUS
-				? this.#scanVersus(source, titleScreen)
-				: this.#scanSinglePlayer(source, titleScreen);
+				? this.#scanVersus(source, screenFlags)
+				: this.#scanSinglePlayer(source, screenFlags);
 
 		this.dispatchEvent(new CustomEvent('frame', { detail: result }));
 
@@ -223,7 +227,7 @@ export class DrMarioOCR extends EventTarget {
 		return images;
 	}
 
-	#scanSinglePlayer(source, titleScreen) {
+	#scanSinglePlayer(source, screenFlags) {
 		const regions = this.#captureRegions(source);
 
 		// Not fully calibrated yet -- same "no-op" shape a producer with no capture region
@@ -233,7 +237,7 @@ export class DrMarioOCR extends EventTarget {
 
 			return {
 				layout: LAYOUT.SINGLE_PLAYER,
-				isTitleScreen: titleScreen,
+				...screenFlags,
 				hasBottle: false,
 				result: null,
 				board: null,
@@ -287,14 +291,14 @@ export class DrMarioOCR extends EventTarget {
 				layout: LAYOUT.SINGLE_PLAYER,
 				top: null,
 				score: null,
-				isTitleScreen: titleScreen,
+				...screenFlags,
 				...bottle,
 			};
 		}
 
 		return {
 			layout: LAYOUT.SINGLE_PLAYER,
-			isTitleScreen: titleScreen,
+			...screenFlags,
 			...bottle,
 			board: scanBoard(fieldImage, { field: fieldLocal }),
 			nextPill: identifyNextPill(regions.next_pill, {
@@ -308,16 +312,16 @@ export class DrMarioOCR extends EventTarget {
 		};
 	}
 
-	#scanVersusBottle(regions, panelDebug, player, titleScreen) {
+	#scanVersusBottle(regions, panelDebug, player, screenFlags) {
 		const fieldImage = regions[`field_${player}`];
 		const fieldLocal = CALIBRATION_REGIONS_VERSUS[`field_${player}`].local;
 		const bottle = this.#scanBottle(fieldImage, fieldLocal);
 
-		if (!bottle.hasBottle) return { ...bottle, isTitleScreen: titleScreen };
+		if (!bottle.hasBottle) return { ...bottle, ...screenFlags };
 
 		return {
 			...bottle,
-			isTitleScreen: titleScreen,
+			...screenFlags,
 			board: scanBoard(fieldImage, { field: fieldLocal }),
 			nextPill: identifyNextPill(regions[`next_pill_${player}`], {
 				position: CALIBRATION_REGIONS_VERSUS[`next_pill_${player}`].local,
@@ -330,12 +334,12 @@ export class DrMarioOCR extends EventTarget {
 
 	// Same per-region model as #scanSinglePlayer(), and the same frame shape versus always had:
 	// one per-bottle object per player plus the shared crowns.
-	#scanVersus(source, titleScreen) {
+	#scanVersus(source, screenFlags) {
 		const regions = this.#captureRegions(source);
 
 		if (Object.values(regions).some(image => !image)) {
 			this.last_panel_debug = null;
-			const noBottle = { ...NO_BOTTLE, isTitleScreen: titleScreen };
+			const noBottle = { ...NO_BOTTLE, ...screenFlags };
 
 			return {
 				layout: LAYOUT.VERSUS,
@@ -362,8 +366,8 @@ export class DrMarioOCR extends EventTarget {
 
 		return {
 			layout: LAYOUT.VERSUS,
-			player1: this.#scanVersusBottle(regions, panelDebug, '1p', titleScreen),
-			player2: this.#scanVersusBottle(regions, panelDebug, '2p', titleScreen),
+			player1: this.#scanVersusBottle(regions, panelDebug, '1p', screenFlags),
+			player2: this.#scanVersusBottle(regions, panelDebug, '2p', screenFlags),
 			crowns: readCrowns(regions.crowns, { origin: crownsLocal }),
 		};
 	}
