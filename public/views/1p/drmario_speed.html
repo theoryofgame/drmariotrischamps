@@ -189,10 +189,10 @@
 				gap: 6px;
 			}
 
-			/* Top strip: drmario_versus_drmc.html's 3 boxes (VIR/next-pill/SPD) plus LVL in front --
-			   the level each player is on, since in a race they can be on different ones -- and
-			   TIME, the live per-player run clock, since Speed has no shared round boundary to
-			   hang a single timer off of the way the versus layout's top-bar pill does. */
+			/* Top strip: just the next-pill preview. LVL/VIR/SPD/TIME used to sit beside it (as
+			   drmario_versus_drmc.html's VIR/SPD do), but their text changes width as values go
+			   between one and two digits, which shifted the strip and the pill around mid-race
+			   (reported live). They now live in .run-stats beside the bottle, at a fixed width. */
 			.top-strip {
 				display: flex;
 				background: #fff;
@@ -213,29 +213,19 @@
 				border-right: none;
 			}
 
-			.strip-label {
-				font-weight: bold;
-				font-size: 12px;
-				color: #000;
-			}
-
-			.strip-value {
-				font-weight: bold;
-				font-size: 15px;
-				color: #000;
-			}
-
 			.next-pill-canvas {
 				background: #000;
 				display: block;
 			}
 
+			/* A black margin around the pill so it doesn't sit right against the border. */
 			.strip-box.next-pill-box {
-				padding: 0;
+				padding: 6px 10px;
+				background: #000;
 			}
 
-			/* The split list and the PILLS/MIN box stack together beside each bottle, bottom-aligned
-			   with it by #playfield-row. The split list used to sit under the bottle, but at 32px
+			/* The run stats, the split list and the PILLS/MIN box stack together beside each bottle,
+			   bottom-aligned with it by #playfield-row. The split list used to sit under the bottle, but at 32px
 			   cells a race of 3+ levels pushed it into the bottom bar; beside the bottle there's
 			   room for any number of levels. */
 			.side-stack {
@@ -261,6 +251,32 @@
 				color: #ccc;
 				text-align: center;
 				min-height: 14px;
+			}
+
+			/* LVL / VIR / SPD / TIME (the level each player is on -- in a race they can differ --
+			   the panel's virus count, the internal speed, and the live per-player run clock),
+			   one label/value row each. Fixed width like the other side boxes, with tabular digits,
+			   so nothing moves as a value gains or loses a digit. */
+			.side-box.run-stats {
+				padding: 6px 10px;
+				text-align: left;
+			}
+
+			.run-stat {
+				display: flex;
+				justify-content: space-between;
+				align-items: baseline;
+			}
+
+			.run-stat + .run-stat {
+				margin-top: 2px;
+			}
+
+			.run-stat-value {
+				font-size: 15px;
+				font-weight: bold;
+				color: #fff;
+				font-variant-numeric: tabular-nums;
 			}
 
 			.split-list:empty {
@@ -396,6 +412,24 @@
 			<div id="playfield">
 				<div id="playfield-row">
 					<div class="side-stack">
+						<div class="side-box run-stats">
+							<div class="run-stat">
+								<span class="side-box-label">LVL</span>
+								<span class="run-stat-value" id="lvl-1p">?</span>
+							</div>
+							<div class="run-stat">
+								<span class="side-box-label">VIR</span>
+								<span class="run-stat-value" id="vir-1p">?</span>
+							</div>
+							<div class="run-stat">
+								<span class="side-box-label">SPD</span>
+								<span class="run-stat-value" id="spd-1p">?</span>
+							</div>
+							<div class="run-stat">
+								<span class="side-box-label">TIME</span>
+								<span class="run-stat-value" id="time-1p">--:--</span>
+							</div>
+						</div>
 						<div class="split-list" id="splits-1p"></div>
 						<div class="side-box" id="side-box-1p">
 							<span class="side-box-label">PILLS/MIN</span>
@@ -405,24 +439,8 @@
 
 					<div class="player-column">
 						<div class="top-strip">
-							<div class="strip-box">
-								<span class="strip-label">LVL</span>
-								<span class="strip-value" id="lvl-1p">?</span>
-							</div>
-							<div class="strip-box">
-								<span class="strip-label">VIR</span>
-								<span class="strip-value" id="vir-1p">?</span>
-							</div>
 							<div class="strip-box next-pill-box">
 								<canvas class="next-pill-canvas" id="next-1p"></canvas>
-							</div>
-							<div class="strip-box">
-								<span class="strip-label">SPD</span>
-								<span class="strip-value" id="spd-1p">?</span>
-							</div>
-							<div class="strip-box">
-								<span class="strip-label">TIME</span>
-								<span class="strip-value" id="time-1p">--:--</span>
 							</div>
 						</div>
 						<div class="bottle-border-red">
@@ -460,24 +478,8 @@
 
 					<div class="player-column">
 						<div class="top-strip">
-							<div class="strip-box">
-								<span class="strip-label">LVL</span>
-								<span class="strip-value" id="lvl-2p">?</span>
-							</div>
-							<div class="strip-box">
-								<span class="strip-label">VIR</span>
-								<span class="strip-value" id="vir-2p">?</span>
-							</div>
 							<div class="strip-box next-pill-box">
 								<canvas class="next-pill-canvas" id="next-2p"></canvas>
-							</div>
-							<div class="strip-box">
-								<span class="strip-label">SPD</span>
-								<span class="strip-value" id="spd-2p">?</span>
-							</div>
-							<div class="strip-box">
-								<span class="strip-label">TIME</span>
-								<span class="strip-value" id="time-2p">--:--</span>
 							</div>
 						</div>
 						<div class="bottle-border-red">
@@ -507,6 +509,24 @@
 					</div>
 
 					<div class="side-stack">
+						<div class="side-box run-stats">
+							<div class="run-stat">
+								<span class="side-box-label">LVL</span>
+								<span class="run-stat-value" id="lvl-2p">?</span>
+							</div>
+							<div class="run-stat">
+								<span class="side-box-label">VIR</span>
+								<span class="run-stat-value" id="vir-2p">?</span>
+							</div>
+							<div class="run-stat">
+								<span class="side-box-label">SPD</span>
+								<span class="run-stat-value" id="spd-2p">?</span>
+							</div>
+							<div class="run-stat">
+								<span class="side-box-label">TIME</span>
+								<span class="run-stat-value" id="time-2p">--:--</span>
+							</div>
+						</div>
 						<div class="split-list" id="splits-2p"></div>
 						<div class="side-box" id="side-box-2p">
 							<span class="side-box-label">PILLS/MIN</span>
