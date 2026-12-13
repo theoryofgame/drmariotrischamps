@@ -200,6 +200,8 @@ const regionUI = createRegionCalibrationUI({
 	getCalibration: () => calibration,
 	applyCalibration: next => applyCalibration(next),
 	noSeedMessage: 'Click the bottle in the preview above first (step 1).',
+	menuButton: document.getElementById('calibrate-from-menu'),
+	menuStatusEl: document.getElementById('menu-calibration-status'),
 });
 
 function applyCalibration(next) {

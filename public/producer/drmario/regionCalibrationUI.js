@@ -7,6 +7,11 @@
 //
 // DOM glue only: the actual snapping and health logic is calibrationSnap.js's (unit-tested), and
 // the calibration data itself stays owned by the page (getCalibration/applyCalibration).
+//
+// Also calibration from the level-select menu (menuButton/menuStatusEl, optional): finds the
+// whole screen from the menu's panel (menuCalibration.js), seeds every region from it, and then
+// runs auto-snap by itself once a game has been on screen for GAME_SETTLE_FRAMES frames -- auto-
+// snap needs a bottle to line up against, which the menu doesn't have.
 
 import { ALL_CALIBRATION_REGIONS, calibrationRegionsFor } from './constants.js';
 import { deriveAllRegionsFromScreen } from './calibrationMath.js';
@@ -15,8 +20,13 @@ import {
 	describeSnapHealth,
 	liveRegionHealth,
 } from './calibrationSnap.js';
+import { findMenuScreen } from './menuCalibration.js';
 
 const REGION_PREVIEW_SCALE = 3;
+
+// Consecutive frames with the layout's bottle(s) on screen before a menu calibration's pending
+// auto-snap runs (~1/3s), so it lands on a settled game screen rather than its first frame.
+const GAME_SETTLE_FRAMES = 20;
 const PANEL_KINDS = ['digits', 'speed'];
 
 // A bottle region is the only kind with a margin (see constants.js -- FIELD_MARGIN exists purely
@@ -64,6 +74,8 @@ export function createRegionCalibrationUI({
 	getCalibration,
 	applyCalibration,
 	noSeedMessage,
+	menuButton = null,
+	menuStatusEl = null,
 }) {
 	const boxes = {};
 	const inputs = {};
@@ -198,6 +210,7 @@ export function createRegionCalibrationUI({
 	// Call once per processed frame, with processVideoFrame()'s result.
 	function updateLive(result) {
 		const layout = getLayout();
+		checkPendingSnap(result);
 		const panelDebug = ocr.getLastPanelDebug();
 
 		Object.entries(liveRegionHealth(result, panelDebug, layout)).forEach(
@@ -234,6 +247,7 @@ export function createRegionCalibrationUI({
 	}
 
 	function runAutoSnap() {
+		snapWhenGameStarts = false;
 		const calibration = getCalibration();
 
 		if (!calibration?.screen) {
@@ -269,6 +283,62 @@ export function createRegionCalibrationUI({
 	}
 
 	snapButton.addEventListener('click', runAutoSnap);
+
+	// --- Calibration from the level-select menu ---------------------------------------------
+
+	let snapWhenGameStarts = false;
+	let gameFrames = 0;
+
+	function bottlesOnScreen(result) {
+		if (!result) return false;
+		if (result.player1 || result.player2) {
+			return Boolean(result.player1?.hasBottle && result.player2?.hasBottle);
+		}
+		return Boolean(result.hasBottle);
+	}
+
+	function checkPendingSnap(result) {
+		if (!snapWhenGameStarts) return;
+		gameFrames = bottlesOnScreen(result) ? gameFrames + 1 : 0;
+		if (gameFrames < GAME_SETTLE_FRAMES) return;
+		if (menuStatusEl) {
+			menuStatusEl.textContent = 'Game on screen -- auto-snapped (see step 2).';
+		}
+		runAutoSnap();
+	}
+
+	function calibrateFromMenu() {
+		if (video.readyState < 2) {
+			menuStatusEl.textContent = 'No video yet -- pick a source first.';
+			return;
+		}
+
+		const found = findMenuScreen(grabVideoFrame());
+		if (!found) {
+			menuStatusEl.textContent =
+				"Couldn't find the level-select menu. Put the 1P or 2P setup screen (virus level, speed, music) on screen and try again.";
+			return;
+		}
+
+		const layout = getLayout();
+		const current = getCalibration();
+		// Like a click-to-calibrate, a full quick seed: every one of this layout's regions is
+		// re-derived; the other layout's tuning is kept.
+		applyCalibration({
+			screen: found.screen,
+			regions: {
+				...(current?.regions ?? {}),
+				...deriveAllRegionsFromScreen(found.screen, layout),
+			},
+		});
+		snapWhenGameStarts = true;
+		gameFrames = 0;
+		snapStatusEl.textContent = '';
+		menuStatusEl.textContent =
+			'Calibrated from the menu. Start a game: the regions will auto-snap once it is on screen.';
+	}
+
+	if (menuButton) menuButton.addEventListener('click', calibrateFromMenu);
 
 	updateInputs();
 	updateLayout();
