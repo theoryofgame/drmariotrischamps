@@ -535,7 +535,9 @@
 
 		<script type="module">
 			import Connection from '/js/connection.js';
-			import RoundTracker from '/producer/drmario/RoundTracker.js';
+			import RoundTracker, {
+				virusTarget,
+			} from '/producer/drmario/RoundTracker.js';
 			import LiveMetrics from '/producer/drmario/LiveMetrics.js';
 			import SpeedRunTracker from '/producer/drmario/SpeedRunTracker.js';
 			import StartSync from '/producer/drmario/StartSync.js';
@@ -609,11 +611,11 @@
 
 			const stats = {
 				player1: new LiveMetrics(trackers.player1, {
-					carryAcrossLevels: true,
+					carryAcrossRetries: true,
 					now: clockFor('player1'),
 				}),
 				player2: new LiveMetrics(trackers.player2, {
-					carryAcrossLevels: true,
+					carryAcrossRetries: true,
 					now: clockFor('player2'),
 				}),
 			};
@@ -940,7 +942,18 @@
 
 			// Cross-level normalized -- see SpeedRunTracker.js's totalVirusesRemaining for the full
 			// reasoning. Always comparable, no same-level restriction needed.
+			//
+			// Frozen once the first player finishes: the finisher's own count is done, so anything
+			// after that is only the other player catching up on a race that's already decided. It
+			// shows the margin at the moment of finishing (the finisher's final update is still
+			// drawn), and thaws once neither player is complete any more (a reset).
+			let centerCompareFrozen = false;
 			function renderCenterCompare() {
+				const anyComplete = raceComplete['1p'] || raceComplete['2p'];
+				if (centerCompareFrozen && !anyComplete) centerCompareFrozen = false;
+				if (centerCompareFrozen) return;
+				if (anyComplete) centerCompareFrozen = true;
+
 				const s1 = latestRunSnapshot['1p'];
 				const s2 = latestRunSnapshot['2p'];
 				const el = document.getElementById('center-compare-value');
@@ -982,9 +995,25 @@
 				document.getElementById(`freeze-ppm-${suffix}`).textContent = s
 					? s.piecesPerMinute.toFixed(1)
 					: '?';
-				document.getElementById(`freeze-vpm-${suffix}`).textContent = s
-					? s.virusClearsPerMinute.toFixed(1)
-					: '?';
+				const vpm = runVirusesPerMinute(snapshot);
+				document.getElementById(`freeze-vpm-${suffix}`).textContent =
+					vpm === null ? '?' : vpm.toFixed(1);
+			}
+
+			// The finish recap's viruses/min is the run's own: every virus in the level set over the
+			// official run time, so the faster finisher always shows the higher rate. LiveMetrics'
+			// virusClearsPerMinute also counts clears from attempts that topped out, which can put
+			// a slower player ahead (reported live).
+			function runVirusesPerMinute(snapshot) {
+				if (!snapshot?.elapsedMs || !levelSet.length) return null;
+				const total = levelSet.reduce(
+					(sum, level) => sum + virusTarget(level),
+					0
+				);
+				return (
+					(total - snapshot.totalVirusesRemaining) /
+					(snapshot.elapsedMs / 60000)
+				);
 			}
 
 			function handleRunUpdated(playerKey, snapshot) {
@@ -1189,6 +1218,8 @@
 					speedTrackers.player2.setLevelSet(levelSet);
 					shadowRuns.player1.setLevelSet(levelSet);
 					shadowRuns.player2.setLevelSet(levelSet);
+					stats.player1.resetRun(); // a new race (carryAcrossRetries never ends one itself)
+					stats.player2.resetRun();
 					startSync.arm(); // a new race
 					renderWaitingLabels();
 					resetPlayerDisplay('1p');

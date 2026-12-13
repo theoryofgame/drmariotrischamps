@@ -300,7 +300,9 @@
 
 		<script type="module">
 			import Connection from '/js/connection.js';
-			import RoundTracker from '/producer/drmario/RoundTracker.js';
+			import RoundTracker, {
+				virusTarget,
+			} from '/producer/drmario/RoundTracker.js';
 			import LiveMetrics from '/producer/drmario/LiveMetrics.js';
 			import SpeedRunTracker from '/producer/drmario/SpeedRunTracker.js';
 			import { calculateInternalSpeed } from '/producer/drmario/InternalSpeed.js';
@@ -339,10 +341,10 @@
 				piecesEnteredThisRound++;
 			});
 
-			// carryAcrossLevels: true, same reasoning as drmario_single(_nes).html/drmario_speed.html
-			// -- a level clear advances to a harder level within the same run, it isn't a fresh
-			// playthrough, so rate/streak/drought stats shouldn't reset on every one.
-			const stats = new LiveMetrics(tracker, { carryAcrossLevels: true });
+			// carryAcrossRetries, same as drmario_speed.html: neither a level clear nor a topout
+			// (the player retries that level, the run clock keeps going) starts a fresh run. Only
+			// resetRun() does -- a new level set or speedPracticeResetRun.
+			const stats = new LiveMetrics(tracker, { carryAcrossRetries: true });
 			const speedTracker = new SpeedRunTracker(tracker);
 
 			// --- Level set config -----------------------------------------------------------------
@@ -372,6 +374,7 @@
 				levelSet = levels;
 				renderLevelSetLabel();
 				speedTracker.setLevelSet(levelSet);
+				stats.resetRun();
 				resetDisplay();
 				renderSplitList();
 			}
@@ -511,9 +514,25 @@
 				document.getElementById('freeze-ppm').textContent = s
 					? s.piecesPerMinute.toFixed(1)
 					: '?';
-				document.getElementById('freeze-vpm').textContent = s
-					? s.virusClearsPerMinute.toFixed(1)
-					: '?';
+				const vpm = runVirusesPerMinute(latestRunSnapshot);
+				document.getElementById('freeze-vpm').textContent =
+					vpm === null ? '?' : vpm.toFixed(1);
+			}
+
+			// The finish recap's viruses/min is the run's own: every virus in the level set over the
+			// official run time, so the faster finisher always shows the higher rate. LiveMetrics'
+			// virusClearsPerMinute also counts clears from attempts that topped out, which can put
+			// a slower player ahead (reported live).
+			function runVirusesPerMinute(snapshot) {
+				if (!snapshot?.elapsedMs || !levelSet.length) return null;
+				const total = levelSet.reduce(
+					(sum, level) => sum + virusTarget(level),
+					0
+				);
+				return (
+					(total - snapshot.totalVirusesRemaining) /
+					(snapshot.elapsedMs / 60000)
+				);
 			}
 
 			speedTracker.addEventListener('run_updated', e => {

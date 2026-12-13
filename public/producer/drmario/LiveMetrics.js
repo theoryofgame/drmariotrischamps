@@ -32,6 +32,8 @@ export const SALT_SECONDS_PER_ROW = 0.25;
 
 export default class LiveMetrics extends EventTarget {
 	#carryAcrossLevels;
+	#carryAcrossRetries;
+	#freshRunPending = true; // the next round_start starts a run (none yet, or resetRun())
 	#now;
 	#roundId = null;
 	#runStartTime = null;
@@ -61,15 +63,27 @@ export default class LiveMetrics extends EventTarget {
 	// them to start over even mid-run (see #onRoundStart/#resetLevelStats). Versus has no such
 	// ambiguity today (no "advance to a harder level, same run" concept there), so it keeps the
 	// simpler always-full-reset-on-round_start behavior, the default here.
+	// carryAcrossRetries (Speed only, implies carryAcrossLevels): a topout doesn't end the run
+	// either. In Speed the player just retries the level they died on and the race clock keeps
+	// going (see SpeedRunTracker.js), so the pace stats have to keep going too. Resetting on the
+	// retry was reported live: the player who topped out showed a *higher* viruses/min than the
+	// winner, since their rates only covered the time after the retry. Here a run only starts on
+	// the first round_start after construction or resetRun() -- the Speed views reset explicitly
+	// for every new race.
 	// `now`: the clock rates are timed against (see SpeedRunTracker.js's constructor -- the Speed
 	// view passes the same frame-time clock to both).
 	constructor(
 		roundTracker,
-		{ carryAcrossLevels = false, now = () => Date.now() } = {}
+		{
+			carryAcrossLevels = false,
+			carryAcrossRetries = false,
+			now = () => Date.now(),
+		} = {}
 	) {
 		super();
 
-		this.#carryAcrossLevels = carryAcrossLevels;
+		this.#carryAcrossRetries = carryAcrossRetries;
+		this.#carryAcrossLevels = carryAcrossLevels || carryAcrossRetries;
 		this.#now = now;
 
 		roundTracker.addEventListener('round_start', e =>
@@ -87,8 +101,10 @@ export default class LiveMetrics extends EventTarget {
 	#onRoundStart({ roundId }) {
 		this.#roundId = roundId;
 
-		const isNewRun =
-			!this.#carryAcrossLevels || this.#lastRoundEndOutcome !== 'stage_clear';
+		const isNewRun = this.#carryAcrossRetries
+			? this.#freshRunPending
+			: !this.#carryAcrossLevels || this.#lastRoundEndOutcome !== 'stage_clear';
+		this.#freshRunPending = false;
 
 		if (isNewRun) {
 			this.#reset();
@@ -164,6 +180,7 @@ export default class LiveMetrics extends EventTarget {
 	// count the idle time before the next race in pills/min.
 	resetRun() {
 		this.#lastRoundEndOutcome = null;
+		this.#freshRunPending = true;
 		this.#reset();
 	}
 

@@ -284,6 +284,44 @@ describe('LiveMetrics', () => {
 		});
 	});
 
+	describe('carryAcrossRetries (Speed)', () => {
+		it('keeps the run going through a topout and retry of the same level', () => {
+			stats = new LiveMetrics(roundTracker, { carryAcrossRetries: true });
+
+			roundTracker.processFrame(frame({ virus: 0 })); // round_start at t=0
+			spawnPiece(roundTracker, 'red', 'blue');
+			spawnPiece(roundTracker, 'yellow', 'red');
+			roundTracker.processFrame(frame({ result: 'game_over' })); // topped out
+
+			jest.setSystemTime(new Date('2024-01-01T00:00:30Z'));
+			roundTracker.processFrame(frame({ virus: 0 })); // retry, same race
+			spawnPiece(roundTracker, 'blue', 'yellow');
+
+			jest.setSystemTime(new Date('2024-01-01T00:01:00Z'));
+			expect(stats.getSnapshot().piecesPerMinute).toBeCloseTo(3); // 3 pieces / 1 min
+		});
+
+		it('still carries across a stage_clear, and starts fresh after resetRun()', () => {
+			stats = new LiveMetrics(roundTracker, { carryAcrossRetries: true });
+
+			roundTracker.processFrame(frame({ virus: 0 }));
+			spawnPiece(roundTracker, 'red', 'blue');
+			roundTracker.processFrame(frame({ result: 'stage_clear' }));
+			roundTracker.processFrame(frame({ level: 1, virus: 0 }));
+			spawnPiece(roundTracker, 'blue', 'yellow');
+			jest.setSystemTime(new Date('2024-01-01T00:01:00Z'));
+			expect(stats.getSnapshot().piecesPerMinute).toBeCloseTo(2);
+
+			stats.resetRun();
+			roundTracker.processFrame(frame({ result: 'game_over' }));
+			jest.setSystemTime(new Date('2024-01-01T00:02:00Z'));
+			roundTracker.processFrame(frame({ virus: 0 })); // the next race starts here
+			spawnPiece(roundTracker, 'red', 'blue');
+			jest.setSystemTime(new Date('2024-01-01T00:02:30Z'));
+			expect(stats.getSnapshot().piecesPerMinute).toBeCloseTo(2); // 1 piece / 0.5 min
+		});
+	});
+
 	describe('resetRun()', () => {
 		it('manually zeroes everything regardless of automatic detection', () => {
 			stats = new LiveMetrics(roundTracker, { carryAcrossLevels: true });
