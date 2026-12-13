@@ -126,7 +126,7 @@
 			import { calculateInternalSpeed } from '/producer/drmario/InternalSpeed.js';
 			import {
 				drawCell,
-				drawStageClearBox,
+				drawResultBox,
 				currentVirusFrame,
 			} from '/producer/drmario/CellRenderer.js';
 			import {
@@ -398,10 +398,14 @@
 			// state banner intentionally still use plain text/CSS -- explicitly out of scope.
 			const CELL_PX = 24; // 3x the native 8px NES tile -- a clean integer scale
 
-			// stageClear: the board is from a stage clear, so draw the game's own STAGE CLEAR box
-			// over it (see CellRenderer.drawStageClearBox()) and leave out the cells OCR read as
-			// 'unknown' -- the box hides them on the real screen, so they'd only draw as grey squares.
-			function renderBoard(canvas, board, stageClear = false) {
+			// resultBox ('stage_clear' | 'game_over'): the board is from that result screen, so draw
+			// the game's own box over it (see CellRenderer.drawResultBox()) and leave out the cells
+			// OCR read as 'unknown' -- the box hides them on the real screen, so they'd only draw as
+			// grey squares.
+			const resultBoxFor = result =>
+				result === 'stage_clear' || result === 'game_over' ? result : null;
+
+			function renderBoard(canvas, board, resultBox = null) {
 				const ctx = canvas.getContext('2d');
 				ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -410,7 +414,7 @@
 				const virusFrame = currentVirusFrame();
 				board.forEach((row, rowIdx) => {
 					row.forEach((cell, colIdx) => {
-						if (stageClear && cell?.type === 'unknown') return;
+						if (resultBox && cell?.type === 'unknown') return;
 						drawCell(
 							ctx,
 							colIdx * CELL_PX,
@@ -422,7 +426,7 @@
 					});
 				});
 
-				if (stageClear) drawStageClearBox(ctx, CELL_PX);
+				if (resultBox) drawResultBox(ctx, CELL_PX, resultBox);
 			}
 
 			// A next-pill preview is always a plain horizontal pill -- BoardOCR.identifyNextPill()
@@ -455,12 +459,12 @@
 				renderBoard(
 					document.getElementById('board-1p'),
 					data.player1.board,
-					data.player1.result === 'stage_clear'
+					resultBoxFor(data.player1.result)
 				);
 				renderBoard(
 					document.getElementById('board-2p'),
 					data.player2.board,
-					data.player2.result === 'stage_clear'
+					resultBoxFor(data.player2.result)
 				);
 				renderNextPill(
 					document.getElementById('next-1p'),

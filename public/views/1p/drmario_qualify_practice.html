@@ -304,7 +304,7 @@
 			import { calculateInternalSpeed } from '/producer/drmario/InternalSpeed.js';
 			import {
 				drawCell,
-				drawStageClearBox,
+				drawResultBox,
 				currentVirusFrame,
 			} from '/producer/drmario/CellRenderer.js';
 			import {
@@ -377,12 +377,14 @@
 			}
 
 			function freezeOnEarlierBoard(outcome) {
-				const stageClear = outcome === 'stage_clear';
-				if (stageClear && lastClearingBoard) {
+				// The game draws its own box over the bottle on both of these.
+				const resultBox =
+					outcome === 'stage_clear' || outcome === 'game_over' ? outcome : null;
+				if (outcome === 'stage_clear' && lastClearingBoard) {
 					renderBoard(
 						document.getElementById('board'),
 						lastClearingBoard,
-						true
+						resultBox
 					);
 					return;
 				}
@@ -395,7 +397,7 @@
 				renderBoard(
 					document.getElementById('board'),
 					boardHistory[index],
-					stageClear
+					resultBox
 				);
 			}
 
@@ -555,10 +557,11 @@
 			const CELL_PX = 32; // 4x the 8px NES tile
 			const NEXT_PILL_CELL_PX = 16;
 
-			// stageClear: the board is from a stage clear, so draw the game's own STAGE CLEAR box
-			// over it (see CellRenderer.drawStageClearBox()) and leave out the cells OCR read as
-			// 'unknown' -- the box hides them on the real screen, so they'd only draw as grey squares.
-			function renderBoard(canvas, board, stageClear = false) {
+			// resultBox ('stage_clear' | 'game_over'): the board is from that result screen, so draw
+			// the game's own box over it (see CellRenderer.drawResultBox()) and leave out the cells
+			// OCR read as 'unknown' -- the box hides them on the real screen, so they'd only draw as
+			// grey squares.
+			function renderBoard(canvas, board, resultBox = null) {
 				const ctx = canvas.getContext('2d');
 				ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -567,7 +570,7 @@
 				const virusFrame = currentVirusFrame();
 				board.forEach((row, rowIdx) => {
 					row.forEach((cell, colIdx) => {
-						if (stageClear && cell?.type === 'unknown') return;
+						if (resultBox && cell?.type === 'unknown') return;
 						drawCell(
 							ctx,
 							colIdx * CELL_PX,
@@ -579,7 +582,7 @@
 					});
 				});
 
-				if (stageClear) drawStageClearBox(ctx, CELL_PX);
+				if (resultBox) drawResultBox(ctx, CELL_PX, resultBox);
 			}
 
 			function renderNextPill(canvas, nextPill) {

@@ -453,7 +453,7 @@
 			import { calculateInternalSpeed } from '/producer/drmario/InternalSpeed.js';
 			import {
 				drawCell,
-				drawStageClearBox,
+				drawResultBox,
 				currentVirusFrame,
 			} from '/producer/drmario/CellRenderer.js';
 			import {
@@ -714,8 +714,14 @@
 			}
 
 			function freezeOnEarlierBoard(playerKey, outcome) {
-				// Only the bottle that actually cleared shows the box (not 'opponent_stage_clear').
-				const stageClear = outcome === 'stage_clear';
+				// STAGE CLEAR shows only in the bottle that actually cleared (not on
+				// 'opponent_stage_clear'); GAME OVER is the shared match-over screen, drawn in both.
+				const resultBox =
+					outcome === 'stage_clear'
+						? 'stage_clear'
+						: realOutcomeOf(outcome) === 'game_over'
+							? 'game_over'
+							: null;
 				if (
 					realOutcomeOf(outcome) === 'stage_clear' &&
 					lastClearingBoard[playerKey]
@@ -723,7 +729,7 @@
 					renderBoard(
 						document.getElementById(`board-${playerKey}`),
 						lastClearingBoard[playerKey],
-						stageClear
+						resultBox
 					);
 					return;
 				}
@@ -738,7 +744,7 @@
 				renderBoard(
 					document.getElementById(`board-${playerKey}`),
 					history[index],
-					stageClear
+					resultBox
 				);
 			}
 
@@ -914,10 +920,11 @@
 			const CELL_PX = 32;
 			const NEXT_PILL_CELL_PX = 16; // smaller, to fit the slim top strip
 
-			// stageClear: the board is from a stage clear, so draw the game's own STAGE CLEAR box
-			// over it (see CellRenderer.drawStageClearBox()) and leave out the cells OCR read as
-			// 'unknown' -- the box hides them on the real screen, so they'd only draw as grey squares.
-			function renderBoard(canvas, board, stageClear = false) {
+			// resultBox ('stage_clear' | 'game_over'): the board is from that result screen, so draw
+			// the game's own box over it (see CellRenderer.drawResultBox()) and leave out the cells
+			// OCR read as 'unknown' -- the box hides them on the real screen, so they'd only draw as
+			// grey squares.
+			function renderBoard(canvas, board, resultBox = null) {
 				const ctx = canvas.getContext('2d');
 				ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -926,7 +933,7 @@
 				const virusFrame = currentVirusFrame();
 				board.forEach((row, rowIdx) => {
 					row.forEach((cell, colIdx) => {
-						if (stageClear && cell?.type === 'unknown') return;
+						if (resultBox && cell?.type === 'unknown') return;
 						drawCell(
 							ctx,
 							colIdx * CELL_PX,
@@ -938,7 +945,7 @@
 					});
 				});
 
-				if (stageClear) drawStageClearBox(ctx, CELL_PX);
+				if (resultBox) drawResultBox(ctx, CELL_PX, resultBox);
 			}
 
 			// A next-pill preview is always a plain horizontal pill -- BoardOCR.identifyNextPill()

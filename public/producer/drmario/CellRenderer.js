@@ -29,11 +29,7 @@ import {
 	PILL_TONES,
 	CLEARING_PATTERN,
 } from './spriteBitmaps.js';
-import {
-	STAGE_CLEAR_BOX_OFFSET,
-	STAGE_CLEAR_BOX_PALETTE,
-	STAGE_CLEAR_BOX_ROWS,
-} from './resultBitmaps.js';
+import { RESULT_BOX_ART, RESULT_BOX_PALETTE } from './resultBitmaps.js';
 import { CELL_SIZE } from './constants.js';
 import { SCALERS, upscale } from './pixelScale.js';
 
@@ -98,14 +94,16 @@ function buildAllSprites() {
 		}
 		spriteCanvases.set(`clearing:${color}`, buildClearingCanvas(color));
 	}
-	spriteCanvases.set(
-		'stage_clear_box',
-		buildSpriteCanvas(
-			STAGE_CLEAR_BOX_ROWS.map(row =>
-				[...row].map(ch => (ch === ' ' ? null : STAGE_CLEAR_BOX_PALETTE[ch]))
+	for (const [result, { rows }] of Object.entries(RESULT_BOX_ART)) {
+		spriteCanvases.set(
+			`result_box:${result}`,
+			buildSpriteCanvas(
+				rows.map(row =>
+					[...row].map(ch => (ch === ' ' ? null : RESULT_BOX_PALETTE[ch]))
+				)
 			)
-		)
-	);
+		);
+	}
 }
 
 export const SPRITE_SCALERS = Object.keys(SCALERS);
@@ -176,20 +174,23 @@ export function drawCell(ctx, x, y, size, cell, virusFrame) {
 	ctx.drawImage(sprite, x, y, size, size);
 }
 
-// Draws the game's own STAGE CLEAR box (resultBitmaps.js) over a bottle canvas whose cells are
-// cellPx square, at the box's real position in the bottle. For the sprite views to show on a
-// stage clear in place of the cells the box hides, which OCR can only read as 'unknown'.
-export function drawStageClearBox(ctx, cellPx) {
-	const sprite = spriteCanvases.get('stage_clear_box');
+// Draws the game's own STAGE CLEAR or GAME OVER box (result: 'stage_clear' | 'game_over', see
+// resultBitmaps.js) over a bottle canvas whose cells are cellPx square, at the box's real position
+// in the bottle. For the sprite views to show on a result screen in place of the cells the box
+// hides, which OCR can only read as 'unknown'. Any other result draws nothing.
+export function drawResultBox(ctx, cellPx, result) {
+	const art = RESULT_BOX_ART[result];
+	if (!art) return;
+	const sprite = spriteCanvases.get(`result_box:${result}`);
 	const scale = cellPx / CELL_SIZE;
 	ctx.imageSmoothingEnabled =
 		currentScaler !== 'nearest' && cellPx % CELL_SIZE !== 0;
 	ctx.imageSmoothingQuality = 'high';
 	ctx.drawImage(
 		sprite,
-		STAGE_CLEAR_BOX_OFFSET.x * scale,
-		STAGE_CLEAR_BOX_OFFSET.y * scale,
-		STAGE_CLEAR_BOX_ROWS[0].length * scale,
-		STAGE_CLEAR_BOX_ROWS.length * scale
+		art.offset.x * scale,
+		art.offset.y * scale,
+		art.rows[0].length * scale,
+		art.rows.length * scale
 	);
 }
